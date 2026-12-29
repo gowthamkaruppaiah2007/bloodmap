@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Sparkles, CheckCircle2, XCircle, Droplet } from "lucide-react";
+import { Sparkles, CheckCircle2, XCircle, Droplet, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -40,7 +40,8 @@ export default function DonorEligibility() {
   const [evalResult, setEvalResult] = useState<{
     status: "Eligible" | "Not Eligible";
     confidence: number;
-    reasons: string[];
+    deferralReasons: string[];
+    passedChecks: string[];
   } | null>(null);
 
   const mountedRef = useRef(true);
@@ -81,34 +82,35 @@ export default function DonorEligibility() {
     const hgbVal = typeof testHgb === "number" ? testHgb : parseFloat(String(testHgb));
     const minGapDays = gender === "Female" ? 120 : 90;
 
-    const reasons: string[] = [];
+    const deferralReasons: string[] = [];
+    const passedChecks: string[] = [];
     let eligible = true;
 
     if (!Number.isFinite(ageVal) || ageVal < 18 || ageVal > 65) {
       eligible = false;
-      reasons.push(
+      deferralReasons.push(
         `Age must be between 18 and 65 years (given: ${Number.isFinite(ageVal) ? ageVal : "invalid"})`,
       );
     } else {
-      reasons.push(`Age ${ageVal} is within eligible donor range (18–65 years)`);
+      passedChecks.push(`Age ${ageVal} is within eligible donor range (18–65 years)`);
     }
 
     if (!Number.isFinite(weightVal) || weightVal < 50) {
       eligible = false;
-      reasons.push(
+      deferralReasons.push(
         `Weight must be at least 50 kg (given: ${Number.isFinite(weightVal) ? weightVal : "invalid"} kg)`,
       );
     } else {
-      reasons.push(`Weight ${weightVal} kg meets minimum requirement (>= 50 kg)`);
+      passedChecks.push(`Weight ${weightVal} kg meets minimum requirement (>= 50 kg)`);
     }
 
     if (!Number.isFinite(hgbVal) || hgbVal < 12.5) {
       eligible = false;
-      reasons.push(
+      deferralReasons.push(
         `Hemoglobin level must be >= 12.5 g/dL (given: ${Number.isFinite(hgbVal) ? hgbVal : "invalid"} g/dL)`,
       );
     } else {
-      reasons.push(`Hemoglobin ${hgbVal} g/dL is healthy for blood donation`);
+      passedChecks.push(`Hemoglobin ${hgbVal} g/dL is healthy for blood donation`);
     }
 
     // Donation gap check (Male: 90 days, Female: 120 days)
@@ -119,10 +121,10 @@ export default function DonorEligibility() {
 
       if (Number.isNaN(lastDate.getTime())) {
         eligible = false;
-        reasons.push("Invalid last donation date provided.");
+        deferralReasons.push("Invalid last donation date provided.");
       } else if (lastDate > today) {
         eligible = false;
-        reasons.push("Last donation date cannot be in the future.");
+        deferralReasons.push("Last donation date cannot be in the future.");
       } else {
         const diffDays = Math.floor((today.getTime() - lastDate.getTime()) / (1000 * 60 * 60 * 24));
         if (diffDays < minGapDays) {
@@ -130,17 +132,17 @@ export default function DonorEligibility() {
           const remainingDays = minGapDays - diffDays;
           const nextEligibleDate = new Date(lastDate);
           nextEligibleDate.setDate(nextEligibleDate.getDate() + minGapDays);
-          reasons.push(
+          deferralReasons.push(
             `Last donation was ${diffDays} day${diffDays === 1 ? "" : "s"} ago. Required gap for ${gender} donors is ${minGapDays} days (wait ${remainingDays} more day${remainingDays === 1 ? "" : "s"}; eligible on ${nextEligibleDate.toLocaleDateString()}).`,
           );
         } else {
-          reasons.push(
+          passedChecks.push(
             `Last donation was ${diffDays} days ago — meets the ${minGapDays}-day gap for ${gender} donors.`,
           );
         }
       }
     } else {
-      reasons.push(
+      passedChecks.push(
         `No recent donation date provided (minimum gap for ${gender} donors is ${minGapDays} days).`,
       );
     }
@@ -148,23 +150,27 @@ export default function DonorEligibility() {
     // Recent health & procedure checks
     if (recentFeverOrAntibiotics) {
       eligible = false;
-      reasons.push("Temporary deferral: Fever, cold, or antibiotics reported in the last 1 week.");
+      deferralReasons.push(
+        "Fever, cold, or antibiotics reported in the last 1 week (please wait until fully recovered).",
+      );
     }
     if (recentTattooOrSurgery) {
       eligible = false;
-      reasons.push(
-        "Temporary deferral: Tattoo, piercing, or major surgery reported in the last 6 months.",
+      deferralReasons.push(
+        "Tattoo, piercing, or major surgery reported in the last 6 months (temporary 6-month deferral).",
       );
     }
     if (recentAlcohol) {
       eligible = false;
-      reasons.push("Temporary deferral: Alcohol consumed in the last 24 hours.");
+      deferralReasons.push(
+        "Alcohol consumed in the last 24 hours (please wait at least 24 hours before donating).",
+      );
     }
     if (!recentFeverOrAntibiotics && !recentTattooOrSurgery && !recentAlcohol) {
-      reasons.push("No recent illness, procedures, or alcohol deferral factors reported.");
+      passedChecks.push("No recent illness, procedures, or alcohol deferral factors reported.");
     }
 
-    reasons.push(`Recorded blood group: ${testBg} · Gender: ${gender}`);
+    passedChecks.push(`Recorded blood group: ${testBg} · Gender: ${gender}`);
     const confidence = eligible ? 0.91 : 0.87;
 
     // Immediate tactile vibration + double-buzz sound on submit
@@ -203,7 +209,8 @@ export default function DonorEligibility() {
       setEvalResult({
         status: eligible ? "Eligible" : "Not Eligible",
         confidence,
-        reasons,
+        deferralReasons,
+        passedChecks,
       });
       setRevealKey((k) => k + 1);
 
@@ -488,11 +495,38 @@ export default function DonorEligibility() {
                 </Badge>
               </div>
 
-              <ul className="mt-3 text-xs space-y-1 pl-6 list-disc opacity-90">
-                {evalResult.reasons.map((r, idx) => (
-                  <li key={idx}>{r}</li>
-                ))}
-              </ul>
+              {evalResult.status === "Not Eligible" && evalResult.deferralReasons.length > 0 && (
+                <div className="mt-4 rounded-xl bg-rose-500/15 border border-rose-500/30 p-3.5 space-y-2">
+                  <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-rose-700 dark:text-rose-300">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    Reason{evalResult.deferralReasons.length > 1 ? "s" : ""} You Are Not Eligible
+                  </div>
+                  <ul className="space-y-1.5">
+                    {evalResult.deferralReasons.map((r, idx) => (
+                      <li key={idx} className="flex items-start gap-2 text-sm font-semibold">
+                        <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                        <span>{r}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {evalResult.passedChecks.length > 0 && (
+                <div className="mt-4 space-y-1.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wider opacity-75">
+                    {evalResult.status === "Not Eligible" ? "Other Checks Passed" : "Checks Passed"}
+                  </div>
+                  <ul className="space-y-1 text-xs opacity-90">
+                    {evalResult.passedChecks.map((r, idx) => (
+                      <li key={idx} className="flex items-start gap-2">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                        <span>{r}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           )}
         </section>

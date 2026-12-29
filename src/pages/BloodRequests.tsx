@@ -59,7 +59,7 @@ export default function BloodRequests() {
   const [loading, setLoading] = useState(true);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [donorProfile, setDonorProfile] = useState<Donor | null>(null);
-  const [filterTab, setFilterTab] = useState<"all" | "matching" | "mine">("all");
+  const [filterTab, setFilterTab] = useState<"all" | "mine" | "others" | "matching">("all");
   const [filterStatus, setFilterStatus] = useState<string>("all");
   const [query, setQuery] = useState("");
 
@@ -267,7 +267,9 @@ export default function BloodRequests() {
 
       // Tab filter
       if (filterTab === "mine") {
-        if (r.user_id !== currentUserId) return false;
+        if (!currentUserId || r.user_id !== currentUserId) return false;
+      } else if (filterTab === "others") {
+        if (currentUserId && r.user_id === currentUserId) return false;
       } else if (filterTab === "matching") {
         if (!donorProfile) return false;
         // Donor can donate if donor's blood group can be given to recipient group r.blood_group
@@ -302,6 +304,22 @@ export default function BloodRequests() {
   const myCount = useMemo(
     () => (currentUserId ? requests.filter((r) => r.user_id === currentUserId).length : 0),
     [requests, currentUserId],
+  );
+  const othersCount = useMemo(
+    () =>
+      currentUserId ? requests.filter((r) => r.user_id !== currentUserId).length : requests.length,
+    [requests, currentUserId],
+  );
+  const myFilteredRequests = useMemo(
+    () => (currentUserId ? filteredRequests.filter((r) => r.user_id === currentUserId) : []),
+    [filteredRequests, currentUserId],
+  );
+  const othersFilteredRequests = useMemo(
+    () =>
+      currentUserId
+        ? filteredRequests.filter((r) => r.user_id !== currentUserId)
+        : filteredRequests,
+    [filteredRequests, currentUserId],
   );
 
   return (
@@ -421,7 +439,31 @@ export default function BloodRequests() {
                   : "bg-muted/50 text-muted-foreground hover:bg-muted"
               }`}
             >
-              All Requests ({requests.length})
+              All ({requests.length})
+            </button>
+
+            {currentUserId && (
+              <button
+                onClick={() => setFilterTab("mine")}
+                className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition ${
+                  filterTab === "mine"
+                    ? "bg-primary text-primary-foreground shadow-glow"
+                    : "bg-muted/50 text-muted-foreground hover:bg-muted"
+                }`}
+              >
+                My Requests ({myCount})
+              </button>
+            )}
+
+            <button
+              onClick={() => setFilterTab("others")}
+              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition ${
+                filterTab === "others"
+                  ? "bg-primary text-primary-foreground shadow-glow"
+                  : "bg-muted/50 text-muted-foreground hover:bg-muted"
+              }`}
+            >
+              Others&apos; Requests ({othersCount})
             </button>
 
             {donorProfile && (
@@ -434,20 +476,7 @@ export default function BloodRequests() {
                 }`}
               >
                 <Heart className="w-3.5 h-3.5 fill-current" />
-                Matching My Blood Group ({matchingCount})
-              </button>
-            )}
-
-            {currentUserId && (
-              <button
-                onClick={() => setFilterTab("mine")}
-                className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition ${
-                  filterTab === "mine"
-                    ? "bg-primary text-primary-foreground shadow-glow"
-                    : "bg-muted/50 text-muted-foreground hover:bg-muted"
-                }`}
-              >
-                My Requests
+                Matching You ({matchingCount})
               </button>
             )}
           </div>
@@ -482,8 +511,8 @@ export default function BloodRequests() {
           </div>
         </section>
 
-        {/* Requests Grid */}
-        <section>
+        {/* Separated Requests Sections */}
+        <section className="space-y-8">
           {loading ? (
             <div className="grid place-items-center py-16 text-muted-foreground">
               <Loader2 className="w-8 h-8 animate-spin text-primary" />
@@ -495,12 +524,75 @@ export default function BloodRequests() {
               <p className="text-sm max-w-sm mx-auto">
                 {filterTab === "matching"
                   ? "No open blood requests currently match your blood group."
-                  : "Need urgent blood for yourself or a family member? Create a request to match with live donors."}
+                  : filterTab === "others"
+                    ? "No blood requests from other users right now."
+                    : "Need urgent blood for yourself or a family member? Create a request to match with live donors."}
               </p>
               <Button onClick={() => setOpenModal(true)} className="shadow-glow">
                 <Plus className="w-4 h-4 mr-2" /> Create Request Now
               </Button>
             </div>
+          ) : filterTab === "all" ? (
+            <>
+              {/* Own Requests Section */}
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-primary" />
+                    <h2 className="text-lg sm:text-xl font-extrabold text-foreground">
+                      My Blood Requests
+                    </h2>
+                  </div>
+                  <span className="text-xs font-bold px-3 py-1 rounded-full bg-primary/10 text-primary">
+                    {myFilteredRequests.length}
+                  </span>
+                </div>
+
+                {myFilteredRequests.length === 0 ? (
+                  <div className="glass-card rounded-2xl p-8 text-center text-sm text-muted-foreground">
+                    You haven&apos;t created any blood requests yet.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {myFilteredRequests.map((req) => (
+                      <RequestCard key={req.id} request={req} donorProfile={donorProfile} isOwner />
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Others' Requests Section */}
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                    <h2 className="text-lg sm:text-xl font-extrabold text-foreground">
+                      Others&apos; Blood Requests
+                    </h2>
+                  </div>
+                  <span className="text-xs font-bold px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
+                    {othersFilteredRequests.length}
+                  </span>
+                </div>
+
+                {othersFilteredRequests.length === 0 ? (
+                  <div className="glass-card rounded-2xl p-8 text-center text-sm text-muted-foreground">
+                    No active blood requests from other users right now.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {othersFilteredRequests.map((req) => (
+                      <RequestCard
+                        key={req.id}
+                        request={req}
+                        donorProfile={donorProfile}
+                        isOwner={false}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {filteredRequests.map((req) => (
@@ -508,7 +600,7 @@ export default function BloodRequests() {
                   key={req.id}
                   request={req}
                   donorProfile={donorProfile}
-                  isOwner={req.user_id === currentUserId}
+                  isOwner={Boolean(currentUserId && req.user_id === currentUserId)}
                 />
               ))}
             </div>
@@ -828,7 +920,9 @@ function RequestCard({
 
         <div className="flex flex-col sm:flex-row gap-2 pt-1">
           <Button asChild variant="outline" size="sm" className="flex-1">
-            <Link to={`/requests/${request.id}`}>View Details & Matches</Link>
+            <Link to={`/requests/${request.id}`}>
+              {isOwner ? "View Details & Matches" : "View Map & Contact"}
+            </Link>
           </Button>
 
           {isCompatibleDonor && donorProfile && offerUrl !== "#" && (

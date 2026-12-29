@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, lazy, Suspense } from "react";
 import { useParams, Link } from "react-router-dom";
 import {
   ArrowLeft,
@@ -14,13 +14,18 @@ import {
   XCircle,
   Heart,
   RotateCcw,
+  Navigation,
+  Phone,
+  ExternalLink,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { matchDonorsForRequest, isBloodCompatible, type ScoredDonor } from "@/lib/ml.functions";
-import { buildWhatsAppUrl, formatDistance } from "@/lib/distance";
+import { buildWhatsAppUrl, formatDistance, haversineKm } from "@/lib/distance";
 import {
+  getCurrentCoordinates,
   playMatchSuccessSound,
   playScanPulseSound,
   playVibrationSound,
@@ -30,6 +35,14 @@ import {
 import type { Donor } from "@/lib/donors";
 import type { BloodRequest } from "./BloodRequests";
 import Navbar from "@/components/Navbar";
+
+const MapView = lazy(() => import("@/components/MapView"));
+
+interface RequesterContact {
+  name: string;
+  phone: string | null;
+  address: string | null;
+}
 
 const SCAN_STEPS = [
   "Checking ABO/Rh compatibility matrix…",
@@ -44,6 +57,12 @@ export default function RequestDetail() {
   const [rankedDonors, setRankedDonors] = useState<ScoredDonor[]>([]);
   const [donorProfile, setDonorProfile] = useState<Donor | null>(null);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [requesterContact, setRequesterContact] = useState<RequesterContact | null>(null);
+  const [userCenter, setUserCenter] = useState<{ lat: number; lng: number } | null>(null);
+  const [locatingUser, setLocatingUser] = useState(false);
+  const [route, setRoute] = useState<Array<[number, number]> | null>(null);
+  const [routeInfo, setRouteInfo] = useState<{ km: number; min: number } | null>(null);
+  const [routing, setRouting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [hasSearched, setHasSearched] = useState(false);
   const [matchingLoading, setMatchingLoading] = useState(false);
@@ -74,10 +93,13 @@ export default function RequestDetail() {
   }, []);
 
   useEffect(() => {
-    document.title = "AI Donor Matches · BloodMap AI";
+    document.title = "Blood Request Details · BloodMap AI";
     setHasSearched(false);
     setRankedDonors([]);
     setMatchError(null);
+    setRoute(null);
+    setRouteInfo(null);
+    setRequesterContact(null);
     if (!id) {
       setLoading(false);
       return;
@@ -85,33 +107,97 @@ export default function RequestDetail() {
     loadData(id);
   }, [id]);
 
+  async function refreshUserLocation() {
+    setLocatingUser(true);
+    try {
+      const coords = await getCurrentCoordinates();
+      if (mountedRef.current) {
+        setUserCenter(coords);
+        toast.success("Your live location updated!");
+      }
+      return coords;
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Could not access your GPS location.");
+      return null;
+    } finally {
+      if (mountedRef.current) setLocatingUser(false);
+    }
+  }
+
   async function loadData(requestId: string) {
     setLoading(true);
     try {
       const { data: u } = await supabase.auth.getUser();
+      const uid = u.user?.id ?? null;
+      setCurrentUserId(uid);
+
       if (u.user) {
-        setCurrentUserId(u.user.id);
         const { data: dData } = await supabase
           .from("donors")
           .select("*")
           .eq("user_id", u.user.id)
           .maybeSingle();
         if (dData) setDonorProfile(dData as Donor);
-      } else {
-        setCurrentUserId(null);
       }
 
-      // 1. Fetch request details
-      const { data: reqData, error } = await supabase
-        .from("blood_requests")
-        .select("*")
-        .eq("id", requestId)
-        .maybeSingle();
-
       let activeReq: BloodRequest | null = null;
+      let contact: RequesterContact | null = null;
 
-      if (error || !reqData) {
-        // Try fallback fetch via open requests RPC
+      // 1. Try RPC with safe requester contact details (migration 20261229160000)
+      try {
+        const { data: detailRpc, error: detailErr } = await supabase.rpc(
+          "get_blood_request_detail" as never,
+          { _request_id: requestId } as never,
+        );
+        const row = (Array.isArray(detailRpc) ? detailRpc[0] : detailRpc) as
+          | (Partial<BloodRequest> & {
+              requester_name?: string | null;
+              requester_phone?: string | null;
+              requester_address?: string | null;
+            })
+          | null;
+
+        if (!detailErr && row?.id) {
+          activeReq = {
+            id: row.id,
+            user_id: row.user_id || "",
+            patient_name: row.patient_name || "Emergency Patient",
+            blood_group: row.blood_group || "O+",
+            units_needed: row.units_needed || 1,
+            urgency: (row.urgency as BloodRequest["urgency"]) || "normal",
+            status: (row.status as BloodRequest["status"]) || "open",
+            latitude: Number.isFinite(row.latitude) ? (row.latitude as number) : 0,
+            longitude: Number.isFinite(row.longitude) ? (row.longitude as number) : 0,
+            needed_by: row.needed_by || null,
+            reason: row.reason || null,
+            notes: row.notes || null,
+            created_at: row.created_at || new Date().toISOString(),
+          };
+          contact = {
+            name: row.requester_name || row.patient_name || "Blood Requester",
+            phone: row.requester_phone || null,
+            address: row.requester_address || null,
+          };
+        }
+      } catch {
+        // RPC may not be deployed yet; fall back cleanly below
+      }
+
+      // 2. Direct table fetch fallback
+      if (!activeReq) {
+        const { data: reqData, error } = await supabase
+          .from("blood_requests")
+          .select("*")
+          .eq("id", requestId)
+          .maybeSingle();
+
+        if (!error && reqData) {
+          activeReq = reqData as BloodRequest;
+        }
+      }
+
+      // 3. Fallback fetch via open requests RPC
+      if (!activeReq) {
         const { data: rpcData } = await supabase.rpc("get_open_blood_requests");
         const found = ((rpcData as Partial<BloodRequest>[] | null) || []).find(
           (r) => r.id === requestId,
@@ -138,13 +224,49 @@ export default function RequestDetail() {
           notes: found.notes || null,
           created_at: found.created_at || new Date().toISOString(),
         };
-      } else {
-        activeReq = reqData as BloodRequest;
+      }
+
+      // Try fetching requester profile info if RPC didn't provide it
+      if (!contact && activeReq.user_id) {
+        try {
+          const { data: prof } = await supabase
+            .from("profiles")
+            .select("full_name, phone, address")
+            .eq("id", activeReq.user_id)
+            .maybeSingle();
+          if (prof) {
+            contact = {
+              name: prof.full_name || activeReq.patient_name || "Blood Requester",
+              phone: prof.phone?.trim() || null,
+              address: prof.address || null,
+            };
+          }
+        } catch {
+          // ignore RLS error if profile isn't readable
+        }
       }
 
       setRequest(activeReq);
+      setRequesterContact(
+        contact || {
+          name: activeReq.patient_name || "Blood Requester",
+          phone: null,
+          address: null,
+        },
+      );
 
-      // 2. Fetch past invites/responses for this request
+      // Load current user's GPS for live map & navigation on others' requests
+      if (!uid || activeReq.user_id !== uid) {
+        getCurrentCoordinates()
+          .then((coords) => {
+            if (mountedRef.current) setUserCenter(coords);
+          })
+          .catch(() => {
+            // user can tap "Update My GPS" manually
+          });
+      }
+
+      // 4. Fetch past invites/responses for this request
       try {
         const { data: respData } = await supabase
           .from("request_responses")
@@ -163,6 +285,54 @@ export default function RequestDetail() {
       toast.error(err instanceof Error ? err.message : "Failed to load blood request.");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function showDirectionsToRequest() {
+    if (!request) return;
+    if (route) {
+      setRoute(null);
+      setRouteInfo(null);
+      return;
+    }
+    if (!Number.isFinite(request.latitude) || !Number.isFinite(request.longitude)) {
+      toast.error("Request location coordinates are unavailable.");
+      return;
+    }
+
+    let origin = userCenter;
+    if (!origin) {
+      origin = await refreshUserLocation();
+      if (!origin) return;
+    }
+
+    setRouting(true);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    try {
+      const url = `https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${request.longitude},${request.latitude}?overview=full&geometries=geojson`;
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) throw new Error("Could not calculate driving route.");
+      const json = await res.json();
+      const r = json?.routes?.[0];
+      if (!r || !Array.isArray(r?.geometry?.coordinates)) throw new Error("No route found.");
+      const coords: Array<[number, number]> = r.geometry.coordinates.map((c: [number, number]) => [
+        c[1],
+        c[0],
+      ]);
+      setRoute(coords);
+      setRouteInfo({ km: r.distance / 1000, min: r.duration / 60 });
+      void triggerVibration(30);
+    } catch (err: unknown) {
+      const e = err as Error;
+      if (e?.name === "AbortError") {
+        toast.error("Route request timed out. Please try again.");
+      } else {
+        toast.error(e?.message || "Could not fetch directions.");
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      if (mountedRef.current) setRouting(false);
     }
   }
 
@@ -336,9 +506,48 @@ export default function RequestDetail() {
     !isOwner &&
     isBloodCompatible(donorProfile.blood_group, request.blood_group);
 
-  const donateMsg = `Hello,\n\nI saw your blood request on BloodMap AI for ${request.blood_group} blood (${request.units_needed} units).\nI am a compatible registered donor (${donorProfile?.blood_group}) and ready to donate!\n\nPlease contact me to coordinate.`;
-  const offerUrl = donorProfile ? buildWhatsAppUrl(donorProfile.whatsapp_number, donateMsg) : "#";
+  const donateMsg = `Hello,\n\nI saw your blood request on BloodMap AI for ${request.blood_group} blood (${request.units_needed} units).\nI am ready to help and donate!\n\nPlease share hospital details so we can coordinate.`;
+  const requesterPhone = requesterContact?.phone?.trim() || "";
+  const requesterWaUrl = requesterPhone ? buildWhatsAppUrl(requesterPhone, donateMsg) : "#";
+  const requesterTelHref = requesterPhone ? `tel:${requesterPhone.replace(/[^\d+]/g, "")}` : "#";
+  const offerUrl =
+    requesterWaUrl !== "#"
+      ? requesterWaUrl
+      : donorProfile
+        ? buildWhatsAppUrl(donorProfile.whatsapp_number, donateMsg)
+        : "#";
   const hasCoords = Number.isFinite(request.latitude) && Number.isFinite(request.longitude);
+  const distanceKm =
+    hasCoords && userCenter
+      ? haversineKm(userCenter, { lat: request.latitude, lng: request.longitude })
+      : null;
+  const osmDirectionsUrl =
+    hasCoords && userCenter
+      ? `https://www.openstreetmap.org/directions?engine=fossgis_osrm_car&route=${userCenter.lat}%2C${userCenter.lng}%3B${request.latitude}%2C${request.longitude}`
+      : hasCoords
+        ? `https://www.openstreetmap.org/?mlat=${request.latitude}&mlon=${request.longitude}#map=15/${request.latitude}/${request.longitude}`
+        : "#";
+  const googleMapsDirUrl = hasCoords
+    ? `https://www.google.com/maps/dir/?api=1&destination=${request.latitude},${request.longitude}`
+    : "#";
+  const requestMarker: Donor[] = hasCoords
+    ? [
+        {
+          id: request.id,
+          user_id: request.user_id,
+          full_name: request.patient_name || requesterContact?.name || "Blood Request",
+          blood_group: request.blood_group,
+          whatsapp_number: requesterPhone,
+          latitude: request.latitude,
+          longitude: request.longitude,
+          available_days: [request.urgency.toUpperCase()],
+          start_time: `${request.units_needed} ${request.units_needed === 1 ? "unit" : "units"}`,
+          end_time: request.status.toUpperCase(),
+          is_available: true,
+          updated_at: request.created_at,
+        },
+      ]
+    : [];
   const neededByDate = request.needed_by ? new Date(request.needed_by) : null;
   const neededByLabel =
     neededByDate && !Number.isNaN(neededByDate.getTime()) ? neededByDate.toLocaleString() : "ASAP";
@@ -414,40 +623,42 @@ export default function RequestDetail() {
               </div>
             </div>
 
-            {/* Action buttons */}
-            <div className="flex flex-wrap items-center gap-2">
-              {request.status === "open" && (
-                <Button
-                  disabled={statusUpdating}
-                  onClick={() => updateStatus("matched")}
-                  variant="outline"
-                  size="sm"
-                >
-                  <CheckCircle2 className="w-4 h-4 mr-1 text-blue-600" /> Mark Matched
-                </Button>
-              )}
-              {request.status !== "fulfilled" && (
-                <Button
-                  disabled={statusUpdating}
-                  onClick={() => updateStatus("fulfilled")}
-                  className="shadow-glow"
-                  size="sm"
-                >
-                  <ShieldCheck className="w-4 h-4 mr-1" /> Mark Fulfilled
-                </Button>
-              )}
-              {request.status !== "cancelled" && (
-                <Button
-                  disabled={statusUpdating}
-                  onClick={() => updateStatus("cancelled")}
-                  variant="ghost"
-                  size="sm"
-                  className="text-destructive"
-                >
-                  <XCircle className="w-4 h-4 mr-1" /> Cancel
-                </Button>
-              )}
-            </div>
+            {/* Status action buttons — visible ONLY to the request owner */}
+            {isOwner && (
+              <div className="flex flex-wrap items-center gap-2">
+                {request.status === "open" && (
+                  <Button
+                    disabled={statusUpdating}
+                    onClick={() => updateStatus("matched")}
+                    variant="outline"
+                    size="sm"
+                  >
+                    <CheckCircle2 className="w-4 h-4 mr-1 text-blue-600" /> Mark Matched
+                  </Button>
+                )}
+                {request.status !== "fulfilled" && (
+                  <Button
+                    disabled={statusUpdating}
+                    onClick={() => updateStatus("fulfilled")}
+                    className="shadow-glow"
+                    size="sm"
+                  >
+                    <ShieldCheck className="w-4 h-4 mr-1" /> Mark Fulfilled
+                  </Button>
+                )}
+                {request.status !== "cancelled" && (
+                  <Button
+                    disabled={statusUpdating}
+                    onClick={() => updateStatus("cancelled")}
+                    variant="ghost"
+                    size="sm"
+                    className="text-destructive"
+                  >
+                    <XCircle className="w-4 h-4 mr-1" /> Cancel
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
@@ -484,6 +695,195 @@ export default function RequestDetail() {
             </div>
           )}
         </section>
+
+        {/* Others' Request: Contact Requester + Live OpenStreetMap & Directions */}
+        {!isOwner && (
+          <div className="grid lg:grid-cols-[1fr_1.4fr] gap-6">
+            {/* Contact Requester Card */}
+            <section className="glass-card rounded-3xl p-5 sm:p-6 border border-border shadow-lg flex flex-col justify-between space-y-5">
+              <div className="space-y-4">
+                <div className="flex items-center gap-3 border-b border-border pb-3">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 text-emerald-600 flex items-center justify-center shrink-0">
+                    <Phone className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-bold">Contact Requester</h2>
+                    <p className="text-xs text-muted-foreground">
+                      Reach out directly to coordinate donation
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-3 text-sm">
+                  <div className="rounded-xl bg-muted/40 p-3.5">
+                    <div className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
+                      Requester / Patient
+                    </div>
+                    <div className="font-bold text-base mt-0.5">
+                      {requesterContact?.name || request.patient_name || "Blood Requester"}
+                    </div>
+                  </div>
+
+                  {requesterPhone ? (
+                    <div className="rounded-xl bg-muted/40 p-3.5">
+                      <div className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
+                        Phone / WhatsApp
+                      </div>
+                      <div className="font-bold text-base mt-0.5 text-primary">
+                        {requesterPhone}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl bg-amber-500/10 border border-amber-500/20 p-3.5 text-xs text-amber-800 dark:text-amber-200">
+                      Direct requester phone is not available yet. Run the latest Supabase migration
+                      to enable direct contact details.
+                    </div>
+                  )}
+
+                  {requesterContact?.address && (
+                    <div className="rounded-xl bg-muted/40 p-3.5">
+                      <div className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
+                        Address
+                      </div>
+                      <div className="font-medium text-sm mt-0.5 break-words">
+                        {requesterContact.address}
+                      </div>
+                    </div>
+                  )}
+
+                  {distanceKm != null && Number.isFinite(distanceKm) && (
+                    <div className="rounded-xl bg-primary/5 border border-primary/15 p-3.5 flex items-center justify-between">
+                      <span className="text-xs font-semibold text-muted-foreground uppercase">
+                        Distance from you
+                      </span>
+                      <span className="text-base font-extrabold text-primary">
+                        {formatDistance(distanceKm)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-2.5 pt-2">
+                {requesterWaUrl !== "#" && (
+                  <Button
+                    asChild
+                    size="lg"
+                    className="w-full bg-emerald-600 hover:bg-emerald-700 text-white shadow-glow font-bold rounded-xl"
+                  >
+                    <a href={requesterWaUrl} target="_blank" rel="noreferrer">
+                      <MessageCircle className="w-5 h-5 mr-2" /> Message on WhatsApp
+                    </a>
+                  </Button>
+                )}
+
+                {requesterTelHref !== "#" && (
+                  <Button
+                    asChild
+                    size="lg"
+                    variant="outline"
+                    className="w-full font-bold rounded-xl border-primary/30 text-primary hover:bg-primary/5"
+                  >
+                    <a href={requesterTelHref}>
+                      <Phone className="w-5 h-5 mr-2" /> Call Requester Now
+                    </a>
+                  </Button>
+                )}
+              </div>
+            </section>
+
+            {/* Live OpenStreetMap & Directions Card */}
+            <section className="glass-card rounded-3xl p-4 sm:p-5 border border-border shadow-lg space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <MapPin className="w-5 h-5 text-primary shrink-0" />
+                  <h2 className="text-lg font-bold">Live Location & Directions</h2>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={refreshUserLocation}
+                  disabled={locatingUser}
+                  className="text-xs h-8"
+                >
+                  {locatingUser ? (
+                    <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+                  ) : (
+                    <Navigation className="w-3.5 h-3.5 mr-1 text-primary" />
+                  )}
+                  Update My GPS
+                </Button>
+              </div>
+
+              <div className="rounded-2xl overflow-hidden h-[320px] sm:h-[380px] relative z-0 isolate border border-border shadow-inner">
+                {hasCoords ? (
+                  <Suspense
+                    fallback={
+                      <div className="absolute inset-0 grid place-items-center bg-muted/40">
+                        <Loader2 className="w-6 h-6 animate-spin text-primary" />
+                      </div>
+                    }
+                  >
+                    <MapView center={userCenter} donors={requestMarker} route={route} />
+                  </Suspense>
+                ) : (
+                  <div className="absolute inset-0 grid place-items-center text-sm text-muted-foreground">
+                    Location coordinates are unavailable for this request.
+                  </div>
+                )}
+              </div>
+
+              {routeInfo && (
+                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-4 py-2.5 text-xs sm:text-sm text-center font-semibold text-emerald-800 dark:text-emerald-200">
+                  Driving Route:{" "}
+                  <span className="font-extrabold">{routeInfo.km.toFixed(1)} km</span> ·{" "}
+                  <span className="font-extrabold">{Math.round(routeInfo.min)} min</span> away
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <Button
+                  type="button"
+                  onClick={showDirectionsToRequest}
+                  disabled={routing || !hasCoords}
+                  variant={route ? "secondary" : "default"}
+                  className="font-semibold rounded-xl"
+                >
+                  {routing ? (
+                    <>
+                      <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> Routing…
+                    </>
+                  ) : route ? (
+                    <>
+                      <X className="w-4 h-4 mr-1.5" /> Hide Route
+                    </>
+                  ) : (
+                    <>
+                      <Navigation className="w-4 h-4 mr-1.5" /> Show Route
+                    </>
+                  )}
+                </Button>
+
+                {osmDirectionsUrl !== "#" && (
+                  <Button asChild variant="outline" className="font-semibold rounded-xl">
+                    <a href={osmDirectionsUrl} target="_blank" rel="noreferrer">
+                      <ExternalLink className="w-4 h-4 mr-1.5" /> OpenStreetMap
+                    </a>
+                  </Button>
+                )}
+
+                {googleMapsDirUrl !== "#" && (
+                  <Button asChild variant="outline" className="font-semibold rounded-xl">
+                    <a href={googleMapsDirUrl} target="_blank" rel="noreferrer">
+                      <MapPin className="w-4 h-4 mr-1.5 text-primary" /> Start Navigation
+                    </a>
+                  </Button>
+                )}
+              </div>
+            </section>
+          </div>
+        )}
 
         {/* AI-Ranked Donor Matches — visible ONLY to the user who created this request */}
         {isOwner && (

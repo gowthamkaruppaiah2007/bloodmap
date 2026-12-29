@@ -3,7 +3,7 @@ import { Geolocation } from "@capacitor/geolocation";
 import { StatusBar, Style } from "@capacitor/status-bar";
 import { SplashScreen } from "@capacitor/splash-screen";
 import { App as CapApp } from "@capacitor/app";
-import { Haptics, ImpactStyle } from "@capacitor/haptics";
+import { Haptics, ImpactStyle, NotificationType } from "@capacitor/haptics";
 
 export interface Coordinates {
   lat: number;
@@ -163,5 +163,53 @@ export async function triggerHaptic(style: ImpactStyle = ImpactStyle.Light) {
     await Haptics.impact({ style });
   } catch {
     // Graceful silence on unsupported devices
+  }
+}
+
+/**
+ * Triggers tactile vibration on both native mobile apps (Capacitor Haptics)
+ * and supporting mobile web browsers (Web Vibration API).
+ */
+export async function triggerVibration(
+  pattern: number | number[] = 60,
+  style: ImpactStyle = ImpactStyle.Medium,
+) {
+  if (isNativeMobile()) {
+    try {
+      await Haptics.impact({ style });
+      return;
+    } catch {
+      // fall through to web vibration API
+    }
+  }
+
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate(pattern);
+    }
+  } catch {
+    // Graceful silence on unsupported browsers
+  }
+}
+
+/**
+ * Triggers a celebratory success vibration pattern (e.g. when AI donor matches are found).
+ */
+export async function triggerMatchSuccessVibration() {
+  if (isNativeMobile()) {
+    try {
+      await Haptics.notification({ type: NotificationType.Success });
+      return;
+    } catch {
+      // fall through to web vibration API
+    }
+  }
+
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate([80, 50, 120]);
+    }
+  } catch {
+    // Graceful silence on unsupported browsers
   }
 }

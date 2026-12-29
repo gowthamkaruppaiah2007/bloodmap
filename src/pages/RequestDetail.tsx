@@ -1,7 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useParams, Link } from "react-router-dom";
 import {
   ArrowLeft,
+  Droplet,
   MapPin,
   Clock,
   CheckCircle2,
@@ -12,15 +13,24 @@ import {
   ShieldCheck,
   XCircle,
   Heart,
+  RotateCcw,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { matchDonorsForRequest, isBloodCompatible, type ScoredDonor } from "@/lib/ml.functions";
 import { buildWhatsAppUrl, formatDistance } from "@/lib/distance";
+import { triggerMatchSuccessVibration, triggerVibration } from "@/lib/device";
 import type { Donor } from "@/lib/donors";
 import type { BloodRequest } from "./BloodRequests";
 import Navbar from "@/components/Navbar";
+
+const SCAN_STEPS = [
+  "Checking ABO/Rh compatibility matrix…",
+  "Scanning nearby available donors…",
+  "Calculating distance & response scores…",
+  "Ranking top matches with BloodMap AI…",
+];
 
 export default function RequestDetail() {
   const { id } = useParams<{ id: string }>();
@@ -28,14 +38,34 @@ export default function RequestDetail() {
   const [rankedDonors, setRankedDonors] = useState<ScoredDonor[]>([]);
   const [donorProfile, setDonorProfile] = useState<Donor | null>(null);
   const [loading, setLoading] = useState(true);
+  const [hasSearched, setHasSearched] = useState(false);
   const [matchingLoading, setMatchingLoading] = useState(false);
+  const [scanStep, setScanStep] = useState(0);
+  const [scanProgress, setScanProgress] = useState(0);
+  const [revealKey, setRevealKey] = useState(0);
   const [matchError, setMatchError] = useState<string | null>(null);
   const [statusUpdating, setStatusUpdating] = useState(false);
   const [invitingId, setInvitingId] = useState<string | null>(null);
   const [invitedIds, setInvitedIds] = useState<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  const scanIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (scanIntervalRef.current) {
+        clearInterval(scanIntervalRef.current);
+        scanIntervalRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     document.title = "AI Donor Matches · BloodMap AI";
+    setHasSearched(false);
+    setRankedDonors([]);
+    setMatchError(null);
     if (!id) {
       setLoading(false);
       return;
@@ -114,7 +144,6 @@ export default function RequestDetail() {
       }
 
       setLoading(false);
-      await runMatching(activeReq);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Failed to load blood request.");
     } finally {
@@ -123,22 +152,64 @@ export default function RequestDetail() {
   }
 
   async function runMatching(req: BloodRequest) {
+    if (matchingLoading) return;
+    if (scanIntervalRef.current) {
+      clearInterval(scanIntervalRef.current);
+      scanIntervalRef.current = null;
+    }
+
+    // Immediate tactile vibration on tap
+    void triggerVibration([60, 40, 100]);
+
+    setHasSearched(true);
     setMatchingLoading(true);
     setMatchError(null);
+    setScanStep(0);
+    setScanProgress(12);
+    setRankedDonors([]);
+
+    const stepDurationMs = 550;
+    const minScanDurationMs = 2200;
+    let currentStep = 0;
+
+    scanIntervalRef.current = setInterval(() => {
+      if (!mountedRef.current) return;
+      currentStep = Math.min(SCAN_STEPS.length - 1, currentStep + 1);
+      setScanStep(currentStep);
+      setScanProgress((prev) => Math.min(92, prev + 22));
+      void triggerVibration(25);
+    }, stepDurationMs);
+
     try {
-      const donors = await matchDonorsForRequest({
-        requestId: req.id,
-        bloodGroup: req.blood_group,
-        latitude: req.latitude,
-        longitude: req.longitude,
-      });
+      const minDelay = new Promise((resolve) => setTimeout(resolve, minScanDurationMs));
+      const [donors] = await Promise.all([
+        matchDonorsForRequest({
+          requestId: req.id,
+          bloodGroup: req.blood_group,
+          latitude: req.latitude,
+          longitude: req.longitude,
+        }),
+        minDelay,
+      ]);
+
+      if (!mountedRef.current) return;
+      setScanProgress(100);
       setRankedDonors(donors);
+      setRevealKey((k) => k + 1);
+      void triggerMatchSuccessVibration();
     } catch (err: unknown) {
+      if (!mountedRef.current) return;
       const msg = err instanceof Error ? err.message : "Failed to rank compatible donors.";
       setMatchError(msg);
       toast.error(msg);
     } finally {
-      setMatchingLoading(false);
+      if (scanIntervalRef.current) {
+        clearInterval(scanIntervalRef.current);
+        scanIntervalRef.current = null;
+      }
+      if (mountedRef.current) {
+        setMatchingLoading(false);
+      }
     }
   }
 
@@ -392,33 +463,106 @@ export default function RequestDetail() {
               <Sparkles className="w-6 h-6 text-primary animate-pulse shrink-0" />
               <h2 className="text-xl sm:text-2xl font-bold">AI-Ranked Donor Matches</h2>
             </div>
-            <span className="text-xs text-muted-foreground bg-muted px-3 py-1 rounded-full w-fit">
-              {rankedDonors.length} donors evaluated
-            </span>
+            {hasSearched && !matchingLoading && !matchError && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs text-muted-foreground bg-muted px-3 py-1 rounded-full w-fit">
+                  {rankedDonors.length} {rankedDonors.length === 1 ? "donor" : "donors"} matched
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => runMatching(request)}
+                  className="h-7 text-xs rounded-full"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 mr-1" /> Re-scan
+                </Button>
+              </div>
+            )}
           </div>
 
-          {matchingLoading ? (
-            <div className="glass-card rounded-2xl p-12 text-center text-muted-foreground flex flex-col items-center justify-center space-y-3">
-              <Loader2 className="w-8 h-8 animate-spin text-primary" />
-              <p className="text-sm">
-                Analyzing compatibility matrix, distance decay, and response probabilities…
-              </p>
+          {!hasSearched ? (
+            <div className="glass-card rounded-3xl p-8 sm:p-12 text-center border border-primary/20 space-y-6 relative overflow-hidden">
+              <div className="absolute inset-0 bg-gradient-to-b from-primary/5 via-transparent to-primary/5 pointer-events-none" />
+              <div className="relative flex flex-col items-center space-y-4">
+                <div className="relative w-20 h-20 flex items-center justify-center">
+                  <div className="absolute inset-0 rounded-full bg-primary/15 ai-radar-ring" />
+                  <div className="relative w-16 h-16 rounded-2xl gradient-hero flex items-center justify-center text-white shadow-glow">
+                    <Sparkles className="w-8 h-8" />
+                  </div>
+                </div>
+                <div className="space-y-1.5 max-w-md">
+                  <h3 className="text-lg sm:text-xl font-extrabold text-foreground">
+                    Find Best Compatible Donors
+                  </h3>
+                  <p className="text-xs sm:text-sm text-muted-foreground">
+                    Tap below to scan nearby registered donors for{" "}
+                    <span className="font-bold text-primary">{request.blood_group}</span> blood
+                    using AI compatibility and distance ranking.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="lg"
+                  onClick={() => runMatching(request)}
+                  className="ai-match-btn gradient-hero text-white font-extrabold text-base px-8 py-6 rounded-2xl hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+                >
+                  <Sparkles className="w-5 h-5 mr-2" /> AI Donor Match
+                </Button>
+              </div>
+            </div>
+          ) : matchingLoading ? (
+            <div className="glass-card rounded-3xl p-10 sm:p-14 text-center flex flex-col items-center justify-center space-y-6 border border-primary/25 relative overflow-hidden">
+              <div className="absolute inset-0 bg-gradient-to-r from-primary/5 via-rose-500/10 to-primary/5 pointer-events-none" />
+
+              {/* Animated pulsing radar scanner */}
+              <div className="relative w-28 h-28 flex items-center justify-center">
+                <span className="absolute inset-0 rounded-full border-2 border-primary/50 ai-radar-ring" />
+                <span className="absolute inset-0 rounded-full border-2 border-primary/40 ai-radar-ring-delay-1" />
+                <span className="absolute inset-0 rounded-full border-2 border-rose-500/30 ai-radar-ring-delay-2" />
+                <div className="relative w-16 h-16 rounded-full gradient-hero flex items-center justify-center text-white shadow-glow ai-heartbeat">
+                  <Droplet className="w-8 h-8 fill-white" />
+                </div>
+              </div>
+
+              <div className="relative space-y-2 max-w-sm w-full">
+                <div className="text-base sm:text-lg font-extrabold text-foreground flex items-center justify-center gap-2">
+                  <Sparkles className="w-4 h-4 text-primary animate-spin" />
+                  AI Matching in Progress…
+                </div>
+                <p className="text-xs sm:text-sm text-muted-foreground min-h-[1.25rem] transition-all">
+                  {SCAN_STEPS[scanStep]}
+                </p>
+
+                {/* Animated sweeping progress bar */}
+                <div className="w-full h-2.5 rounded-full bg-primary/15 overflow-hidden relative mt-3">
+                  <div
+                    className="h-full rounded-full gradient-hero transition-all duration-500 ease-out relative overflow-hidden"
+                    style={{ width: `${scanProgress}%` }}
+                  >
+                    <div className="absolute inset-y-0 w-1/2 bg-white/40 blur-sm ai-scan-bar" />
+                  </div>
+                </div>
+              </div>
             </div>
           ) : matchError ? (
             <div className="glass-card rounded-2xl p-10 text-center text-muted-foreground space-y-3">
               <AlertCircle className="w-8 h-8 text-destructive mx-auto" />
               <p className="text-sm">{matchError}</p>
               <Button variant="outline" size="sm" onClick={() => runMatching(request)}>
-                Retry Matching
+                Retry AI Donor Match
               </Button>
             </div>
           ) : rankedDonors.length === 0 ? (
-            <div className="glass-card rounded-2xl p-10 text-center text-muted-foreground space-y-2">
+            <div className="glass-card rounded-2xl p-10 text-center text-muted-foreground space-y-3">
               <AlertCircle className="w-8 h-8 text-primary/40 mx-auto" />
               <p>No available compatible donors found within search radius.</p>
+              <Button variant="outline" size="sm" onClick={() => runMatching(request)}>
+                <RotateCcw className="w-3.5 h-3.5 mr-1.5" /> Scan Again
+              </Button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div key={revealKey} className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {rankedDonors.map((donor, idx) => (
                 <DonorMatchCard
                   key={donor.id}
@@ -463,7 +607,8 @@ function DonorMatchCard({
 
   return (
     <div
-      className={`glass-card rounded-2xl p-5 hover:shadow-glow transition-all flex flex-col justify-between space-y-4 relative overflow-hidden border border-white/20 ${
+      style={{ animationDelay: `${Math.min(rank - 1, 8) * 95}ms` }}
+      className={`ai-card-reveal glass-card rounded-2xl p-5 hover:shadow-glow transition-all flex flex-col justify-between space-y-4 relative overflow-hidden border border-white/20 ${
         rank <= 3 ? "pt-9" : ""
       }`}
     >

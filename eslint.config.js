@@ -19,6 +19,8 @@ export default tseslint.config(
       "ml/**",
       "android/**",
       "ios/**",
+      "supabase/functions/**",
+      "public/firebase-messaging-sw.js",
     ],
   },
   {

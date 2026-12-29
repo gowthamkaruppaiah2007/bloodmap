@@ -18,6 +18,7 @@ import {
   Phone,
   ExternalLink,
   X,
+  BellRing,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -33,6 +34,7 @@ import {
   triggerVibration,
 } from "@/lib/device";
 import { isRequestExpired } from "@/lib/requests";
+import { sendDonorPushNotification } from "@/lib/fcm";
 import type { Donor } from "@/lib/donors";
 import type { BloodRequest } from "./BloodRequests";
 import Navbar from "@/components/Navbar";
@@ -75,6 +77,9 @@ export default function RequestDetail() {
   const [statusUpdating, setStatusUpdating] = useState(false);
   const [invitingId, setInvitingId] = useState<string | null>(null);
   const [invitedIds, setInvitedIds] = useState<Set<string>>(new Set());
+  const [notifyingId, setNotifyingId] = useState<string | null>(null);
+  const [notifiedIds, setNotifiedIds] = useState<Set<string>>(new Set());
+  const [notifyingAll, setNotifyingAll] = useState(false);
   const mountedRef = useRef(true);
   const scanIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const buzzTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -478,6 +483,80 @@ export default function RequestDetail() {
       window.open(waUrl, "_blank", "noopener,noreferrer");
     } finally {
       setInvitingId(null);
+    }
+  }
+
+  async function handleNotifyDonor(donor: ScoredDonor) {
+    if (!request || notifyingId) return;
+    setNotifyingId(donor.id);
+    try {
+      const res = await sendDonorPushNotification({
+        mode: "targeted",
+        requestId: request.id,
+        donorUserIds: [donor.user_id],
+        bloodGroup: request.blood_group,
+        urgency: request.urgency,
+      });
+
+      if (!res.ok) {
+        toast.error(res.error || "Failed to send FCM notification.");
+        return;
+      }
+
+      if (res.sent > 0) {
+        setNotifiedIds((prev) => new Set(prev).add(donor.id));
+        void triggerMatchSuccessVibration();
+        toast.success(`Push notification sent to ${donor.full_name || "donor"}!`);
+      } else {
+        toast.warning(
+          `${donor.full_name || "This donor"} hasn't enabled FCM push alerts yet. Try WhatsApp invite!`,
+        );
+      }
+    } finally {
+      setNotifyingId(null);
+    }
+  }
+
+  async function handleNotifyAllMatched() {
+    if (!request || notifyingAll || rankedDonors.length === 0) return;
+    setNotifyingAll(true);
+    try {
+      const userIds = Array.from(
+        new Set(rankedDonors.map((d) => d.user_id).filter((id) => Boolean(id))),
+      );
+      const res = await sendDonorPushNotification({
+        mode: "targeted",
+        requestId: request.id,
+        donorUserIds: userIds,
+        bloodGroup: request.blood_group,
+        urgency: request.urgency,
+      });
+
+      if (!res.ok) {
+        toast.error(res.error || "Failed to send FCM notifications.");
+        return;
+      }
+
+      if (res.sent > 0) {
+        setNotifiedIds((prev) => {
+          const next = new Set(prev);
+          rankedDonors.forEach((d) => next.add(d.id));
+          return next;
+        });
+        void triggerMatchSuccessVibration();
+        playMatchSuccessSound();
+        toast.success(
+          `Sent FCM alert to ${res.sent} ${res.sent === 1 ? "device" : "devices"}${
+            res.skippedNoToken > 0 ? ` (${res.skippedNoToken} without push alerts enabled)` : ""
+          }.`,
+        );
+      } else {
+        toast.warning(
+          "None of the matched donors have enabled FCM push alerts yet. Use WhatsApp invites to reach them.",
+        );
+      }
+    } finally {
+      setNotifyingAll(false);
     }
   }
 
@@ -919,6 +998,22 @@ export default function RequestDetail() {
                   <span className="text-xs text-muted-foreground bg-muted px-3 py-1 rounded-full w-fit">
                     {rankedDonors.length} {rankedDonors.length === 1 ? "donor" : "donors"} matched
                   </span>
+                  {rankedDonors.length > 0 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={notifyingAll}
+                      onClick={handleNotifyAllMatched}
+                      className="h-7 text-xs rounded-full gradient-hero text-white shadow-glow"
+                    >
+                      {notifyingAll ? (
+                        <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+                      ) : (
+                        <BellRing className="w-3.5 h-3.5 mr-1" />
+                      )}
+                      Notify All (FCM)
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="outline"
@@ -1021,7 +1116,10 @@ export default function RequestDetail() {
                     rank={idx + 1}
                     isInvited={invitedIds.has(donor.id)}
                     inviting={invitingId === donor.id}
+                    isNotified={notifiedIds.has(donor.id)}
+                    notifying={notifyingId === donor.id}
                     onInvite={() => handleInviteDonor(donor)}
+                    onNotify={() => handleNotifyDonor(donor)}
                   />
                 ))}
               </div>
@@ -1038,13 +1136,19 @@ function DonorMatchCard({
   rank,
   isInvited,
   inviting,
+  isNotified,
+  notifying,
   onInvite,
+  onNotify,
 }: {
   donor: ScoredDonor;
   rank: number;
   isInvited: boolean;
   inviting: boolean;
+  isNotified: boolean;
+  notifying: boolean;
   onInvite: () => void;
+  onNotify: () => void;
 }) {
   const [imgBroken, setImgBroken] = useState(false);
   const safeName = donor.full_name || "Donor";
@@ -1128,20 +1232,35 @@ function DonorMatchCard({
         </div>
       </div>
 
-      <div className="pt-3 border-t flex gap-2">
+      <div className="pt-3 border-t flex flex-col sm:flex-row gap-2">
+        <Button
+          onClick={onNotify}
+          disabled={notifying}
+          variant={isNotified ? "outline" : "default"}
+          className={`flex-1 ${!isNotified ? "gradient-hero text-white shadow-glow" : "border-emerald-500/40 text-emerald-700"}`}
+          size="sm"
+        >
+          {notifying ? (
+            <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+          ) : (
+            <BellRing className="w-4 h-4 mr-1.5" />
+          )}
+          {isNotified ? "Alert Sent (Resend)" : "Notify via FCM"}
+        </Button>
+
         <Button
           onClick={onInvite}
           disabled={inviting}
-          variant={isInvited ? "outline" : "default"}
-          className={`w-full ${!isInvited ? "shadow-glow" : ""}`}
+          variant="outline"
+          className="flex-1"
           size="sm"
         >
           {inviting ? (
-            <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+            <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
           ) : (
-            <MessageCircle className="w-4 h-4 mr-2" />
+            <MessageCircle className="w-4 h-4 mr-1.5 text-emerald-600" />
           )}
-          {isInvited ? "Re-invite on WhatsApp" : "Invite via WhatsApp"}
+          {isInvited ? "Re-invite WA" : "WhatsApp"}
         </Button>
       </div>
     </div>

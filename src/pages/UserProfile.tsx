@@ -39,6 +39,7 @@ import {
   triggerVibration,
 } from "@/lib/device";
 import Navbar from "@/components/Navbar";
+import PushAlertsCard from "@/components/PushAlertsCard";
 
 export default function UserProfile() {
   const navigate = useNavigate();
@@ -1098,6 +1099,9 @@ export default function UserProfile() {
             )}
           </div>
         </form>
+
+        {/* Push Notifications (FCM) — always available without entering Edit Mode */}
+        <PushAlertsCard />
       </main>
 
       {/* Full-Screen Animated Save Tick Celebration Overlay */}

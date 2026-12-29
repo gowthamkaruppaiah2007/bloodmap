@@ -13,6 +13,7 @@ import {
   Heart,
   Sparkles,
   AlertTriangle,
+  BellRing,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -36,6 +37,7 @@ import {
   triggerMatchSuccessVibration,
 } from "@/lib/device";
 import { getLocalDatetimeMin, isRequestExpired } from "@/lib/requests";
+import { sendDonorPushNotification } from "@/lib/fcm";
 import Navbar from "@/components/Navbar";
 
 export interface BloodRequest {
@@ -251,6 +253,24 @@ export default function BloodRequests() {
       setCreatedRequestId(data.id);
       void triggerMatchSuccessVibration();
       playMatchSuccessSound();
+
+      // Automatically push FCM alert to all eligible compatible donors immediately
+      void sendDonorPushNotification({
+        mode: "compatible",
+        requestId: data.id,
+        bloodGroup,
+        urgency,
+      }).then((res) => {
+        if (res.ok && res.sent > 0) {
+          toast.success(
+            `FCM alert sent to ${res.sent} eligible donor ${res.sent === 1 ? "device" : "devices"}!`,
+          );
+        } else if (res.ok && res.sent === 0) {
+          toast.message("No eligible donors have FCM push alerts enabled right now.");
+        } else if (res.error) {
+          console.warn("[FCM] Auto-notify on create:", res.error);
+        }
+      });
 
       if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
       redirectTimerRef.current = setTimeout(() => {
@@ -772,6 +792,19 @@ export default function BloodRequests() {
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
                 />
+              </div>
+
+              <div className="flex items-start gap-3 rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3">
+                <BellRing className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <span className="text-sm font-semibold text-foreground block">
+                    Automatic FCM push alert enabled
+                  </span>
+                  <span className="block text-xs text-muted-foreground">
+                    All eligible, available compatible donors (90-day donation gap checked) will
+                    immediately receive a push notification when this request is created.
+                  </span>
+                </div>
               </div>
 
               <div className="flex gap-2 pt-2">

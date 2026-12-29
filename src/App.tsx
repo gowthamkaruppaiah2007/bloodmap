@@ -4,6 +4,7 @@ import { Toaster } from "sonner";
 import { Loader2, AlertTriangle, RefreshCw } from "lucide-react";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { initializeMobileApp } from "@/lib/device";
+import FcmListener from "@/components/FcmListener";
 
 import AuthPage from "./pages/AuthPage";
 import ResetPasswordPage from "./pages/ResetPasswordPage";
@@ -118,6 +119,7 @@ export default function App() {
     <AppErrorBoundary>
       <AuthProvider>
         <BrowserRouter>
+          <FcmListener />
           <Routes>
             <Route path="/" element={<RootRedirect />} />
             <Route

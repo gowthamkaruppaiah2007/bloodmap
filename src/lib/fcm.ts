@@ -10,6 +10,13 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 
 const TOKEN_STORAGE_KEY = "bloodmap_fcm_token";
+export const FCM_CHANGED_EVENT = "bloodmap:fcm-changed";
+
+function notifyFcmChanged() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(FCM_CHANGED_EVENT));
+  }
+}
 
 export interface FcmSendResult {
   ok: boolean;
@@ -215,6 +222,7 @@ export async function registerDonorFcmToken(options: { prompt?: boolean } = {}):
       // ignore storage quota errors
     }
 
+    notifyFcmChanged();
     return { token, status: "enabled" };
   } catch (err) {
     console.warn("[FCM] Registration failed:", err);
@@ -252,6 +260,7 @@ export async function unregisterDonorFcmToken(): Promise<void> {
     } catch {
       // ignore storage errors
     }
+    notifyFcmChanged();
   }
 }
 

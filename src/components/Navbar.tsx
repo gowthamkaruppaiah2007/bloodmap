@@ -10,20 +10,11 @@ import {
   User,
   Heart,
   Home as HomeIcon,
-  Bell,
-  BellRing,
 } from "lucide-react";
-import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
-import {
-  getNotificationPermissionState,
-  getSavedFcmToken,
-  isFirebaseConfigured,
-  registerDonorFcmToken,
-} from "@/lib/fcm";
-import { triggerHaptic } from "@/lib/device";
+import NotificationBell from "@/components/NotificationBell";
 
 export default function Navbar() {
   const navigate = useNavigate();
@@ -33,39 +24,8 @@ export default function Navbar() {
   const [profileType, setProfileType] = useState<string | null>(null);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [avatarBroken, setAvatarBroken] = useState(false);
-  const [alertsEnabled, setAlertsEnabled] = useState(false);
-  const [enablingAlerts, setEnablingAlerts] = useState(false);
 
   const userEmail = user?.email ?? null;
-
-  useEffect(() => {
-    setAlertsEnabled(getNotificationPermissionState() === "granted" && Boolean(getSavedFcmToken()));
-  }, [user, location.pathname]);
-
-  async function handleQuickEnableAlerts() {
-    if (enablingAlerts) return;
-    if (!isFirebaseConfigured()) {
-      navigate("/profile");
-      return;
-    }
-    if (alertsEnabled) {
-      navigate("/profile");
-      return;
-    }
-    triggerHaptic();
-    setEnablingAlerts(true);
-    try {
-      const res = await registerDonorFcmToken({ prompt: true });
-      if (res.status === "enabled" && res.token) {
-        setAlertsEnabled(true);
-        toast.success("FCM push alerts enabled!");
-      } else {
-        toast.error(res.message || "Could not enable push alerts.");
-      }
-    } finally {
-      setEnablingAlerts(false);
-    }
-  }
 
   useEffect(() => {
     let cancelled = false;
@@ -215,27 +175,7 @@ export default function Navbar() {
             </Button>
           )}
 
-          {userEmail && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              disabled={enablingAlerts}
-              onClick={handleQuickEnableAlerts}
-              title={alertsEnabled ? "FCM Push Alerts Active" : "Enable FCM Push Alerts"}
-              aria-label={alertsEnabled ? "FCM Push Alerts Active" : "Enable FCM Push Alerts"}
-              className="relative w-9 h-9 rounded-xl"
-            >
-              {alertsEnabled ? (
-                <>
-                  <BellRing className="w-4 h-4 text-emerald-600" />
-                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-500" />
-                </>
-              ) : (
-                <Bell className="w-4 h-4 text-primary" />
-              )}
-            </Button>
-          )}
+          {userEmail && <NotificationBell />}
 
           {userEmail ? (
             <Button
@@ -255,26 +195,7 @@ export default function Navbar() {
 
         {/* Mobile Hamburger Toggle Button */}
         <div className="flex items-center gap-1 md:hidden">
-          {userEmail && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              disabled={enablingAlerts}
-              onClick={handleQuickEnableAlerts}
-              aria-label={alertsEnabled ? "FCM Push Alerts Active" : "Enable FCM Push Alerts"}
-              className="relative w-10 h-10 rounded-xl"
-            >
-              {alertsEnabled ? (
-                <>
-                  <BellRing className="w-5 h-5 text-emerald-600" />
-                  <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-emerald-500" />
-                </>
-              ) : (
-                <Bell className="w-5 h-5 text-primary" />
-              )}
-            </Button>
-          )}
+          {userEmail && <NotificationBell mobile />}
           <Button
             variant="ghost"
             size="icon"

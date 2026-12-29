@@ -3,6 +3,7 @@ import { Bell, BellOff, BellRing, Loader2, Send, ShieldCheck } from "lucide-reac
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
+  FCM_CHANGED_EVENT,
   getNotificationPermissionState,
   getSavedFcmToken,
   isFirebaseConfigured,
@@ -20,8 +21,13 @@ export default function PushAlertsCard() {
   const configured = isFirebaseConfigured();
 
   useEffect(() => {
-    setPermission(getNotificationPermissionState());
-    setHasToken(Boolean(getSavedFcmToken()));
+    const sync = () => {
+      setPermission(getNotificationPermissionState());
+      setHasToken(Boolean(getSavedFcmToken()));
+    };
+    sync();
+    window.addEventListener(FCM_CHANGED_EVENT, sync);
+    return () => window.removeEventListener(FCM_CHANGED_EVENT, sync);
   }, []);
 
   const isEnabled = permission === "granted" && hasToken;

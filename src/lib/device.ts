@@ -351,3 +351,40 @@ export function playMatchSuccessSound() {
     // Graceful silence
   }
 }
+
+/**
+ * Plays a gentle descending alert tone + buzz when screening returns Not Eligible.
+ */
+export function playNotEligibleSound() {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  try {
+    const now = ctx.currentTime;
+    playVibrationSound(140, 0.14);
+
+    const notes = [
+      { freq: 349.23, start: 0, dur: 0.18 }, // F4
+      { freq: 277.18, start: 0.14, dur: 0.28 }, // C#4
+    ];
+
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(n.freq, now + n.start);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now + n.start);
+      gain.gain.linearRampToValueAtTime(0.08, now + n.start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.start(now + n.start);
+      osc.stop(now + n.start + n.dur + 0.02);
+    }
+  } catch {
+    // Graceful silence
+  }
+}

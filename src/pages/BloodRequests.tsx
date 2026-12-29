@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Droplet,
@@ -11,6 +11,8 @@ import {
   Filter,
   MessageCircle,
   Heart,
+  Sparkles,
+  AlertTriangle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -27,7 +29,12 @@ import {
 import { BLOOD_GROUPS, type Donor } from "@/lib/donors";
 import { isBloodCompatible } from "@/lib/ml.functions";
 import { buildWhatsAppUrl } from "@/lib/distance";
-import { getCurrentCoordinates, triggerHaptic } from "@/lib/device";
+import {
+  getCurrentCoordinates,
+  playMatchSuccessSound,
+  triggerHaptic,
+  triggerMatchSuccessVibration,
+} from "@/lib/device";
 import Navbar from "@/components/Navbar";
 
 export interface BloodRequest {
@@ -70,11 +77,25 @@ export default function BloodRequests() {
   const [showManualCoords, setShowManualCoords] = useState(false);
   const [manualLat, setManualLat] = useState("");
   const [manualLng, setManualLng] = useState("");
+  const [createdRequestId, setCreatedRequestId] = useState<string | null>(null);
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     document.title = "Blood Requests · BloodMap AI";
     fetchUserAndRequests();
+    return () => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
   }, []);
+
+  function finishCreateRedirect(targetId: string) {
+    if (redirectTimerRef.current) {
+      clearTimeout(redirectTimerRef.current);
+      redirectTimerRef.current = null;
+    }
+    setCreatedRequestId(null);
+    navigate(`/requests/${targetId}`);
+  }
 
   async function fetchUserAndRequests() {
     setLoading(true);
@@ -220,9 +241,17 @@ export default function BloodRequests() {
         return;
       }
 
-      toast.success("Blood request created! Finding matches…");
+      toast.success("Blood request created successfully!");
       setOpenModal(false);
-      navigate(`/requests/${data.id}`);
+      setCreatedRequestId(data.id);
+      void triggerMatchSuccessVibration();
+      playMatchSuccessSound();
+
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+      redirectTimerRef.current = setTimeout(() => {
+        setCreatedRequestId(null);
+        navigate(`/requests/${data.id}`);
+      }, 1900);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Failed to create blood request.");
     } finally {
@@ -265,18 +294,28 @@ export default function BloodRequests() {
     ).length;
   }, [requests, donorProfile]);
 
+  const openCount = useMemo(() => requests.filter((r) => r.status === "open").length, [requests]);
+  const criticalCount = useMemo(
+    () => requests.filter((r) => r.status === "open" && r.urgency === "critical").length,
+    [requests],
+  );
+  const myCount = useMemo(
+    () => (currentUserId ? requests.filter((r) => r.user_id === currentUserId).length : 0),
+    [requests, currentUserId],
+  );
+
   return (
     <div className="min-h-screen bg-[var(--gradient-soft)] flex flex-col">
       {/* Shared Responsive Header */}
       <Navbar />
 
-      <main className="max-w-7xl mx-auto px-4 py-6 space-y-6 flex-1 w-full">
+      <main className="max-w-7xl mx-auto px-4 py-6 sm:py-8 space-y-6 flex-1 w-full">
         {/* Banner for Donors */}
         {donorProfile && matchingCount > 0 && (
-          <div className="glass-card rounded-2xl p-4 md:p-5 border-l-4 border-l-emerald-500 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-emerald-500/5">
+          <div className="glass-card rounded-2xl p-4 md:p-5 border-l-4 border-l-emerald-500 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-emerald-500/5 shadow-sm">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-600 flex items-center justify-center shrink-0">
-                <Heart className="w-5 h-5 fill-emerald-600" />
+              <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 text-emerald-600 flex items-center justify-center shrink-0">
+                <Heart className="w-6 h-6 fill-emerald-600" />
               </div>
               <div>
                 <h3 className="font-bold text-foreground text-base">
@@ -300,28 +339,78 @@ export default function BloodRequests() {
           </div>
         )}
 
-        {/* Page Title & Create Button Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold flex items-center gap-2">
-              <Droplet className="w-7 h-7 text-primary fill-primary" /> Emergency Blood Requests
-            </h1>
-            <p className="text-sm text-muted-foreground mt-1">
-              Connect blood seekers directly with compatible donors in real-time.
-            </p>
-          </div>
+        {/* Attractive Centered Hero Card with BIG Create Request Button */}
+        <section className="rounded-3xl gradient-hero text-white p-6 sm:p-10 shadow-2xl relative overflow-hidden">
+          <div className="absolute -top-20 -right-20 w-72 h-72 rounded-full bg-white/15 blur-3xl pointer-events-none" />
+          <div className="absolute -bottom-24 -left-20 w-72 h-72 rounded-full bg-black/20 blur-3xl pointer-events-none" />
 
-          <Button
-            onClick={() => setOpenModal(true)}
-            size="lg"
-            className="shadow-glow w-full sm:w-auto shrink-0 font-bold"
-          >
-            <Plus className="w-5 h-5 mr-1.5" /> Request Blood Now
-          </Button>
-        </div>
+          <div className="relative z-10 flex flex-col items-center text-center max-w-2xl mx-auto space-y-5">
+            <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-white/20 backdrop-blur-md border border-white/25 text-xs font-bold uppercase tracking-wider">
+              <Sparkles className="w-3.5 h-3.5" /> Real-Time Emergency Network
+            </span>
+
+            <div className="space-y-2">
+              <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight leading-tight flex items-center justify-center gap-2.5 flex-wrap">
+                <Droplet className="w-8 h-8 sm:w-10 sm:h-10 fill-white text-white shrink-0" />
+                <span>Emergency Blood Requests</span>
+              </h1>
+              <p className="text-sm sm:text-base text-white/90 max-w-xl mx-auto">
+                Need blood urgently? Post a request in seconds and match with verified compatible
+                donors near you using BloodMap AI.
+              </p>
+            </div>
+
+            {/* BIG Centered Create Request Button */}
+            <div className="pt-2 w-full flex justify-center">
+              <Button
+                onClick={() => {
+                  triggerHaptic();
+                  setOpenModal(true);
+                }}
+                size="lg"
+                className="bg-white text-red-600 hover:bg-white/95 font-extrabold text-lg sm:text-xl px-10 sm:px-14 py-7 sm:py-8 rounded-2xl shadow-2xl hover:scale-105 active:scale-95 transition-transform w-full sm:w-auto cursor-pointer ring-4 ring-white/30"
+              >
+                <Plus className="w-6 h-6 sm:w-7 sm:h-7 mr-2 stroke-[3]" /> Create Blood Request
+              </Button>
+            </div>
+
+            {/* Quick Live Stats Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 w-full pt-4">
+              <div className="rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 px-3 py-2.5">
+                <div className="text-xl sm:text-2xl font-extrabold leading-none">{openCount}</div>
+                <div className="text-[11px] uppercase tracking-wider text-white/80 font-semibold mt-1">
+                  Open
+                </div>
+              </div>
+              <div className="rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 px-3 py-2.5">
+                <div className="text-xl sm:text-2xl font-extrabold leading-none flex items-center justify-center gap-1">
+                  {criticalCount > 0 && <AlertTriangle className="w-4 h-4 text-amber-300" />}
+                  {criticalCount}
+                </div>
+                <div className="text-[11px] uppercase tracking-wider text-white/80 font-semibold mt-1">
+                  Critical
+                </div>
+              </div>
+              <div className="rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 px-3 py-2.5">
+                <div className="text-xl sm:text-2xl font-extrabold leading-none">
+                  {donorProfile ? matchingCount : requests.length}
+                </div>
+                <div className="text-[11px] uppercase tracking-wider text-white/80 font-semibold mt-1">
+                  {donorProfile ? "Matching You" : "Total"}
+                </div>
+              </div>
+              <div className="rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 px-3 py-2.5">
+                <div className="text-xl sm:text-2xl font-extrabold leading-none">{myCount}</div>
+                <div className="text-[11px] uppercase tracking-wider text-white/80 font-semibold mt-1">
+                  My Requests
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
 
         {/* Search & Filter Control Bar */}
-        <section className="glass-card rounded-2xl p-4 space-y-4">
+        <section className="glass-card rounded-3xl p-4 sm:p-5 space-y-4 border border-border/80 shadow-md">
           {/* Tabs */}
           <div className="flex flex-wrap items-center gap-2 border-b pb-3">
             <button
@@ -602,6 +691,43 @@ export default function BloodRequests() {
                 </Button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Full-Screen Animated Tick Celebration on Request Creation */}
+      {createdRequestId && (
+        <div
+          onClick={() => finishCreateRedirect(createdRequestId)}
+          role="status"
+          aria-live="polite"
+          className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/55 backdrop-blur-md save-overlay-animate p-6 cursor-pointer"
+        >
+          <div className="relative flex flex-col items-center space-y-6">
+            <div className="relative w-32 h-32 flex items-center justify-center">
+              <span className="absolute inset-0 rounded-full border-4 border-emerald-400/70 save-ring-1" />
+              <span className="absolute inset-0 rounded-full border-4 border-emerald-300/60 save-ring-2" />
+              <div className="relative w-28 h-28 rounded-full bg-gradient-to-br from-emerald-400 to-emerald-600 shadow-2xl shadow-emerald-500/50 flex items-center justify-center save-circle-animate">
+                <svg className="w-16 h-16 text-white" viewBox="0 0 52 52" fill="none">
+                  <path
+                    d="M14 27.5 L22.5 36 L38.5 18"
+                    stroke="currentColor"
+                    strokeWidth="5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="save-tick-path"
+                  />
+                </svg>
+              </div>
+            </div>
+
+            <div className="text-center space-y-1.5">
+              <h2 className="text-3xl font-extrabold text-white tracking-tight drop-shadow">
+                Request Created!
+              </h2>
+              <p className="text-sm text-white/85 font-medium">
+                Tap anywhere or wait a moment to run AI Donor Match…
+              </p>
+            </div>
           </div>
         </div>
       )}

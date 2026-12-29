@@ -43,6 +43,7 @@ export default function RequestDetail() {
   const [request, setRequest] = useState<BloodRequest | null>(null);
   const [rankedDonors, setRankedDonors] = useState<ScoredDonor[]>([]);
   const [donorProfile, setDonorProfile] = useState<Donor | null>(null);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [hasSearched, setHasSearched] = useState(false);
   const [matchingLoading, setMatchingLoading] = useState(false);
@@ -89,12 +90,15 @@ export default function RequestDetail() {
     try {
       const { data: u } = await supabase.auth.getUser();
       if (u.user) {
+        setCurrentUserId(u.user.id);
         const { data: dData } = await supabase
           .from("donors")
           .select("*")
           .eq("user_id", u.user.id)
           .maybeSingle();
         if (dData) setDonorProfile(dData as Donor);
+      } else {
+        setCurrentUserId(null);
       }
 
       // 1. Fetch request details
@@ -325,9 +329,11 @@ export default function RequestDetail() {
     );
   }
 
+  const isOwner = Boolean(currentUserId && request.user_id && request.user_id === currentUserId);
   const isDonorMatch =
     donorProfile &&
     request.status === "open" &&
+    !isOwner &&
     isBloodCompatible(donorProfile.blood_group, request.blood_group);
 
   const donateMsg = `Hello,\n\nI saw your blood request on BloodMap AI for ${request.blood_group} blood (${request.units_needed} units).\nI am a compatible registered donor (${donorProfile?.blood_group}) and ready to donate!\n\nPlease contact me to coordinate.`;
@@ -479,126 +485,128 @@ export default function RequestDetail() {
           )}
         </section>
 
-        {/* AI-Ranked Donor Matches */}
-        <section className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-6 h-6 text-primary animate-pulse shrink-0" />
-              <h2 className="text-xl sm:text-2xl font-bold">AI-Ranked Donor Matches</h2>
+        {/* AI-Ranked Donor Matches — visible ONLY to the user who created this request */}
+        {isOwner && (
+          <section className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-6 h-6 text-primary animate-pulse shrink-0" />
+                <h2 className="text-xl sm:text-2xl font-bold">AI-Ranked Donor Matches</h2>
+              </div>
+              {hasSearched && !matchingLoading && !matchError && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs text-muted-foreground bg-muted px-3 py-1 rounded-full w-fit">
+                    {rankedDonors.length} {rankedDonors.length === 1 ? "donor" : "donors"} matched
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => runMatching(request)}
+                    className="h-7 text-xs rounded-full"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 mr-1" /> Re-scan
+                  </Button>
+                </div>
+              )}
             </div>
-            {hasSearched && !matchingLoading && !matchError && (
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs text-muted-foreground bg-muted px-3 py-1 rounded-full w-fit">
-                  {rankedDonors.length} {rankedDonors.length === 1 ? "donor" : "donors"} matched
-                </span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => runMatching(request)}
-                  className="h-7 text-xs rounded-full"
-                >
-                  <RotateCcw className="w-3.5 h-3.5 mr-1" /> Re-scan
+
+            {!hasSearched ? (
+              <div className="glass-card rounded-3xl p-8 sm:p-12 text-center border border-primary/20 space-y-6 relative overflow-hidden">
+                <div className="absolute inset-0 bg-gradient-to-b from-primary/5 via-transparent to-primary/5 pointer-events-none" />
+                <div className="relative flex flex-col items-center space-y-4">
+                  <div className="relative w-20 h-20 flex items-center justify-center">
+                    <div className="absolute inset-0 rounded-full bg-primary/15 ai-radar-ring" />
+                    <div className="relative w-16 h-16 rounded-2xl gradient-hero flex items-center justify-center text-white shadow-glow">
+                      <Sparkles className="w-8 h-8" />
+                    </div>
+                  </div>
+                  <div className="space-y-1.5 max-w-md">
+                    <h3 className="text-lg sm:text-xl font-extrabold text-foreground">
+                      Find Best Compatible Donors
+                    </h3>
+                    <p className="text-xs sm:text-sm text-muted-foreground">
+                      Tap below to scan nearby registered donors for{" "}
+                      <span className="font-bold text-primary">{request.blood_group}</span> blood
+                      using AI compatibility and distance ranking.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="lg"
+                    onClick={() => runMatching(request)}
+                    className="ai-match-btn gradient-hero text-white font-extrabold text-base px-8 py-6 rounded-2xl hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+                  >
+                    <Sparkles className="w-5 h-5 mr-2" /> AI Donor Match
+                  </Button>
+                </div>
+              </div>
+            ) : matchingLoading ? (
+              <div className="glass-card rounded-3xl p-10 sm:p-14 text-center flex flex-col items-center justify-center space-y-6 border border-primary/25 relative overflow-hidden">
+                <div className="absolute inset-0 bg-gradient-to-r from-primary/5 via-rose-500/10 to-primary/5 pointer-events-none" />
+
+                {/* Animated pulsing radar scanner */}
+                <div className="relative w-28 h-28 flex items-center justify-center">
+                  <span className="absolute inset-0 rounded-full border-2 border-primary/50 ai-radar-ring" />
+                  <span className="absolute inset-0 rounded-full border-2 border-primary/40 ai-radar-ring-delay-1" />
+                  <span className="absolute inset-0 rounded-full border-2 border-rose-500/30 ai-radar-ring-delay-2" />
+                  <div className="relative w-16 h-16 rounded-full gradient-hero flex items-center justify-center text-white shadow-glow ai-heartbeat">
+                    <Droplet className="w-8 h-8 fill-white" />
+                  </div>
+                </div>
+
+                <div className="relative space-y-2 max-w-sm w-full">
+                  <div className="text-base sm:text-lg font-extrabold text-foreground flex items-center justify-center gap-2">
+                    <Sparkles className="w-4 h-4 text-primary animate-spin" />
+                    AI Matching in Progress…
+                  </div>
+                  <p className="text-xs sm:text-sm text-muted-foreground min-h-[1.25rem] transition-all">
+                    {SCAN_STEPS[scanStep]}
+                  </p>
+
+                  {/* Animated sweeping progress bar */}
+                  <div className="w-full h-2.5 rounded-full bg-primary/15 overflow-hidden relative mt-3">
+                    <div
+                      className="h-full rounded-full gradient-hero transition-all duration-500 ease-out relative overflow-hidden"
+                      style={{ width: `${scanProgress}%` }}
+                    >
+                      <div className="absolute inset-y-0 w-1/2 bg-white/40 blur-sm ai-scan-bar" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : matchError ? (
+              <div className="glass-card rounded-2xl p-10 text-center text-muted-foreground space-y-3">
+                <AlertCircle className="w-8 h-8 text-destructive mx-auto" />
+                <p className="text-sm">{matchError}</p>
+                <Button variant="outline" size="sm" onClick={() => runMatching(request)}>
+                  Retry AI Donor Match
                 </Button>
+              </div>
+            ) : rankedDonors.length === 0 ? (
+              <div className="glass-card rounded-2xl p-10 text-center text-muted-foreground space-y-3">
+                <AlertCircle className="w-8 h-8 text-primary/40 mx-auto" />
+                <p>No available compatible donors found within search radius.</p>
+                <Button variant="outline" size="sm" onClick={() => runMatching(request)}>
+                  <RotateCcw className="w-3.5 h-3.5 mr-1.5" /> Scan Again
+                </Button>
+              </div>
+            ) : (
+              <div key={revealKey} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {rankedDonors.map((donor, idx) => (
+                  <DonorMatchCard
+                    key={donor.id}
+                    donor={donor}
+                    rank={idx + 1}
+                    isInvited={invitedIds.has(donor.id)}
+                    inviting={invitingId === donor.id}
+                    onInvite={() => handleInviteDonor(donor)}
+                  />
+                ))}
               </div>
             )}
-          </div>
-
-          {!hasSearched ? (
-            <div className="glass-card rounded-3xl p-8 sm:p-12 text-center border border-primary/20 space-y-6 relative overflow-hidden">
-              <div className="absolute inset-0 bg-gradient-to-b from-primary/5 via-transparent to-primary/5 pointer-events-none" />
-              <div className="relative flex flex-col items-center space-y-4">
-                <div className="relative w-20 h-20 flex items-center justify-center">
-                  <div className="absolute inset-0 rounded-full bg-primary/15 ai-radar-ring" />
-                  <div className="relative w-16 h-16 rounded-2xl gradient-hero flex items-center justify-center text-white shadow-glow">
-                    <Sparkles className="w-8 h-8" />
-                  </div>
-                </div>
-                <div className="space-y-1.5 max-w-md">
-                  <h3 className="text-lg sm:text-xl font-extrabold text-foreground">
-                    Find Best Compatible Donors
-                  </h3>
-                  <p className="text-xs sm:text-sm text-muted-foreground">
-                    Tap below to scan nearby registered donors for{" "}
-                    <span className="font-bold text-primary">{request.blood_group}</span> blood
-                    using AI compatibility and distance ranking.
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  size="lg"
-                  onClick={() => runMatching(request)}
-                  className="ai-match-btn gradient-hero text-white font-extrabold text-base px-8 py-6 rounded-2xl hover:scale-105 active:scale-95 transition-transform cursor-pointer"
-                >
-                  <Sparkles className="w-5 h-5 mr-2" /> AI Donor Match
-                </Button>
-              </div>
-            </div>
-          ) : matchingLoading ? (
-            <div className="glass-card rounded-3xl p-10 sm:p-14 text-center flex flex-col items-center justify-center space-y-6 border border-primary/25 relative overflow-hidden">
-              <div className="absolute inset-0 bg-gradient-to-r from-primary/5 via-rose-500/10 to-primary/5 pointer-events-none" />
-
-              {/* Animated pulsing radar scanner */}
-              <div className="relative w-28 h-28 flex items-center justify-center">
-                <span className="absolute inset-0 rounded-full border-2 border-primary/50 ai-radar-ring" />
-                <span className="absolute inset-0 rounded-full border-2 border-primary/40 ai-radar-ring-delay-1" />
-                <span className="absolute inset-0 rounded-full border-2 border-rose-500/30 ai-radar-ring-delay-2" />
-                <div className="relative w-16 h-16 rounded-full gradient-hero flex items-center justify-center text-white shadow-glow ai-heartbeat">
-                  <Droplet className="w-8 h-8 fill-white" />
-                </div>
-              </div>
-
-              <div className="relative space-y-2 max-w-sm w-full">
-                <div className="text-base sm:text-lg font-extrabold text-foreground flex items-center justify-center gap-2">
-                  <Sparkles className="w-4 h-4 text-primary animate-spin" />
-                  AI Matching in Progress…
-                </div>
-                <p className="text-xs sm:text-sm text-muted-foreground min-h-[1.25rem] transition-all">
-                  {SCAN_STEPS[scanStep]}
-                </p>
-
-                {/* Animated sweeping progress bar */}
-                <div className="w-full h-2.5 rounded-full bg-primary/15 overflow-hidden relative mt-3">
-                  <div
-                    className="h-full rounded-full gradient-hero transition-all duration-500 ease-out relative overflow-hidden"
-                    style={{ width: `${scanProgress}%` }}
-                  >
-                    <div className="absolute inset-y-0 w-1/2 bg-white/40 blur-sm ai-scan-bar" />
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : matchError ? (
-            <div className="glass-card rounded-2xl p-10 text-center text-muted-foreground space-y-3">
-              <AlertCircle className="w-8 h-8 text-destructive mx-auto" />
-              <p className="text-sm">{matchError}</p>
-              <Button variant="outline" size="sm" onClick={() => runMatching(request)}>
-                Retry AI Donor Match
-              </Button>
-            </div>
-          ) : rankedDonors.length === 0 ? (
-            <div className="glass-card rounded-2xl p-10 text-center text-muted-foreground space-y-3">
-              <AlertCircle className="w-8 h-8 text-primary/40 mx-auto" />
-              <p>No available compatible donors found within search radius.</p>
-              <Button variant="outline" size="sm" onClick={() => runMatching(request)}>
-                <RotateCcw className="w-3.5 h-3.5 mr-1.5" /> Scan Again
-              </Button>
-            </div>
-          ) : (
-            <div key={revealKey} className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {rankedDonors.map((donor, idx) => (
-                <DonorMatchCard
-                  key={donor.id}
-                  donor={donor}
-                  rank={idx + 1}
-                  isInvited={invitedIds.has(donor.id)}
-                  inviting={invitingId === donor.id}
-                  onInvite={() => handleInviteDonor(donor)}
-                />
-              ))}
-            </div>
-          )}
-        </section>
+          </section>
+        )}
       </main>
     </div>
   );

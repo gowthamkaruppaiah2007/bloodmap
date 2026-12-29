@@ -13,7 +13,7 @@ import DonorSetup from "./pages/DonorSetup";
 import DonorProfile from "./pages/DonorProfile";
 import BloodRequests from "./pages/BloodRequests";
 import RequestDetail from "./pages/RequestDetail";
-import DemandForecast from "./pages/DemandForecast";
+import DonorEligibility from "./pages/DonorEligibility";
 import UserProfile from "./pages/UserProfile";
 import AdminDashboard from "./pages/AdminDashboard";
 import { NotFoundPage } from "./pages/NotFoundPage";
@@ -139,7 +139,7 @@ export default function App() {
               <Route path="/donors/:id" element={<DonorProfile />} />
               <Route path="/requests" element={<BloodRequests />} />
               <Route path="/requests/:id" element={<RequestDetail />} />
-              <Route path="/forecast" element={<DemandForecast />} />
+              <Route path="/eligibility" element={<DonorEligibility />} />
             </Route>
 
             <Route path="/admin" element={<AdminDashboard />} />

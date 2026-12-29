@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   Droplet,
   FileText,
-  TrendingUp,
+  Sparkles,
   LogOut,
   Menu,
   X,
@@ -129,12 +129,12 @@ export default function Navbar() {
 
           <Button
             asChild
-            variant={isActive("/forecast") ? "secondary" : "ghost"}
+            variant={isActive("/eligibility") ? "secondary" : "ghost"}
             size="sm"
             className="font-medium"
           >
-            <Link to="/forecast">
-              <TrendingUp className="w-4 h-4 mr-1.5 text-primary" /> Forecast AI
+            <Link to="/eligibility">
+              <Sparkles className="w-4 h-4 mr-1.5 text-primary" /> Eligibility AI
             </Link>
           </Button>
 
@@ -229,14 +229,14 @@ export default function Navbar() {
             </Link>
 
             <Link
-              to="/forecast"
+              to="/eligibility"
               className={`flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-base transition ${
-                isActive("/forecast")
+                isActive("/eligibility")
                   ? "bg-primary/10 text-primary font-semibold"
                   : "hover:bg-muted"
               }`}
             >
-              <TrendingUp className="w-5 h-5 text-primary" /> Forecast AI
+              <Sparkles className="w-5 h-5 text-primary" /> Eligibility AI
             </Link>
 
             {userEmail && (

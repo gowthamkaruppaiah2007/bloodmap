@@ -42,6 +42,9 @@ export default function DonorEligibility() {
     confidence: number;
     deferralReasons: string[];
     passedChecks: string[];
+    unitsPerDonation: number;
+    volumeMl: number;
+    maxUnitsPerYear: number;
   } | null>(null);
 
   const mountedRef = useRef(true);
@@ -172,6 +175,9 @@ export default function DonorEligibility() {
 
     passedChecks.push(`Recorded blood group: ${testBg} · Gender: ${gender}`);
     const confidence = eligible ? 0.91 : 0.87;
+    const unitsPerDonation = eligible ? 1 : 0;
+    const volumeMl = eligible ? (weightVal >= 55 ? 450 : 350) : 0;
+    const maxUnitsPerYear = gender === "Female" ? 3 : 4;
 
     // Immediate tactile vibration + double-buzz sound on submit
     void triggerVibration([60, 40, 100]);
@@ -211,6 +217,9 @@ export default function DonorEligibility() {
         confidence,
         deferralReasons,
         passedChecks,
+        unitsPerDonation,
+        volumeMl,
+        maxUnitsPerYear,
       });
       setRevealKey((k) => k + 1);
 
@@ -493,6 +502,44 @@ export default function DonorEligibility() {
                 <Badge variant={evalResult.status === "Eligible" ? "default" : "destructive"}>
                   {(evalResult.confidence * 100).toFixed(0)}% AI Confidence
                 </Badge>
+              </div>
+
+              <div
+                className={`mt-4 rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  evalResult.status === "Eligible"
+                    ? "bg-emerald-500/15 border-emerald-500/30"
+                    : "bg-rose-500/10 border-rose-500/20"
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      evalResult.status === "Eligible"
+                        ? "bg-emerald-600 text-white"
+                        : "bg-rose-600/80 text-white"
+                    }`}
+                  >
+                    <Droplet className="w-5 h-5 fill-white" />
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider opacity-80">
+                      Recommended Donation Volume
+                    </div>
+                    <div className="text-base sm:text-lg font-extrabold">
+                      {evalResult.status === "Eligible"
+                        ? `${evalResult.unitsPerDonation} Unit (${evalResult.volumeMl} mL whole blood)`
+                        : "0 Units (Temporarily Deferred)"}
+                    </div>
+                  </div>
+                </div>
+                {evalResult.status === "Eligible" && (
+                  <div className="text-xs font-semibold sm:text-right opacity-90">
+                    <div>Up to {evalResult.maxUnitsPerYear} units / year</div>
+                    <div className="font-normal opacity-75">
+                      Final volume confirmed by medical officer
+                    </div>
+                  </div>
+                )}
               </div>
 
               {evalResult.status === "Not Eligible" && evalResult.deferralReasons.length > 0 && (

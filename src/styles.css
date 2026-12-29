@@ -254,6 +254,73 @@ input[type="number"] {
   animation: ai-heartbeat 1.5s ease-in-out infinite;
 }
 
+/* Full-screen Profile Save Tick Celebration */
+@keyframes save-overlay-in {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes save-circle-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes save-tick-draw {
+  0% {
+    stroke-dashoffset: 60;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes save-ring-expand {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.75;
+  }
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
+.save-overlay-animate {
+  animation: save-overlay-in 0.25s ease-out forwards;
+}
+
+.save-circle-animate {
+  animation: save-circle-pop 0.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.save-tick-path {
+  stroke-dasharray: 60;
+  stroke-dashoffset: 60;
+  animation: save-tick-draw 0.5s cubic-bezier(0.65, 0, 0.35, 1) 0.25s forwards;
+}
+
+.save-ring-1 {
+  animation: save-ring-expand 1.3s ease-out 0.15s infinite;
+}
+
+.save-ring-2 {
+  animation: save-ring-expand 1.3s ease-out 0.6s infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ai-radar-ring,
   .ai-radar-ring-delay-1,
@@ -261,11 +328,19 @@ input[type="number"] {
   .ai-scan-bar,
   .ai-match-btn,
   .ai-heartbeat,
-  .blood-marker {
+  .blood-marker,
+  .save-overlay-animate,
+  .save-circle-animate,
+  .save-ring-1,
+  .save-ring-2 {
     animation: none;
   }
   .ai-card-reveal {
     opacity: 1;
+    animation: none;
+  }
+  .save-tick-path {
+    stroke-dashoffset: 0;
     animation: none;
   }
 }

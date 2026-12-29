@@ -32,6 +32,7 @@ import {
   triggerMatchSuccessVibration,
   triggerVibration,
 } from "@/lib/device";
+import { isRequestExpired } from "@/lib/requests";
 import type { Donor } from "@/lib/donors";
 import type { BloodRequest } from "./BloodRequests";
 import Navbar from "@/components/Navbar";
@@ -64,6 +65,7 @@ export default function RequestDetail() {
   const [routeInfo, setRouteInfo] = useState<{ km: number; min: number } | null>(null);
   const [routing, setRouting] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [expired, setExpired] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [matchingLoading, setMatchingLoading] = useState(false);
   const [scanStep, setScanStep] = useState(0);
@@ -126,6 +128,7 @@ export default function RequestDetail() {
 
   async function loadData(requestId: string) {
     setLoading(true);
+    setExpired(false);
     try {
       const { data: u } = await supabase.auth.getUser();
       const uid = u.user?.id ?? null;
@@ -246,6 +249,14 @@ export default function RequestDetail() {
         }
       }
 
+      // Hide request if its needed_by date has already passed
+      if (isRequestExpired(activeReq.needed_by, activeReq.status)) {
+        setExpired(true);
+        setRequest(null);
+        return;
+      }
+
+      setExpired(false);
       setRequest(activeReq);
       setRequesterContact(
         contact || {
@@ -487,7 +498,17 @@ export default function RequestDetail() {
         <Navbar />
         <div className="flex-1 grid place-items-center p-6">
           <div className="glass-card rounded-2xl p-8 text-center space-y-4 max-w-sm w-full">
-            <p className="text-muted-foreground font-medium">Blood request not found.</p>
+            {expired ? (
+              <>
+                <Clock className="w-10 h-10 text-amber-500 mx-auto" />
+                <p className="text-foreground font-bold text-lg">Request Expired</p>
+                <p className="text-muted-foreground text-sm">
+                  The needed-by date for this blood request has passed, so it is no longer shown.
+                </p>
+              </>
+            ) : (
+              <p className="text-muted-foreground font-medium">Blood request not found.</p>
+            )}
             <Button asChild variant="outline">
               <Link to="/requests">
                 <ArrowLeft className="w-4 h-4 mr-1" /> Back to requests

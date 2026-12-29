@@ -26,6 +26,7 @@ import { BLOOD_GROUPS, type Donor } from "@/lib/donors";
 import { buildWhatsAppUrl, formatDistance, haversineKm } from "@/lib/distance";
 import { isBloodCompatible } from "@/lib/ml.functions";
 import { getCurrentCoordinates, triggerHaptic } from "@/lib/device";
+import { isRequestExpired } from "@/lib/requests";
 import type { BloodRequest } from "./BloodRequests";
 import Navbar from "@/components/Navbar";
 
@@ -76,7 +77,10 @@ export default function Home() {
           const { data: openReqs } = await supabase.rpc("get_open_blood_requests");
           if (openReqs && !cancelled) {
             const compatible = (openReqs as Partial<BloodRequest>[]).filter(
-              (r) => r.blood_group && isBloodCompatible(d.blood_group, r.blood_group),
+              (r) =>
+                !isRequestExpired(r.needed_by, r.status) &&
+                r.blood_group &&
+                isBloodCompatible(d.blood_group, r.blood_group),
             ) as BloodRequest[];
             setMatchingRequests(compatible);
           }

@@ -35,6 +35,7 @@ import {
   triggerHaptic,
   triggerMatchSuccessVibration,
 } from "@/lib/device";
+import { getLocalDatetimeMin, isRequestExpired } from "@/lib/requests";
 import Navbar from "@/components/Navbar";
 
 export interface BloodRequest {
@@ -151,9 +152,9 @@ export default function BloodRequests() {
         reqMap.set(r.id, r);
       });
 
-      const merged = Array.from(reqMap.values()).sort(
-        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
-      );
+      const merged = Array.from(reqMap.values())
+        .filter((r) => !isRequestExpired(r.needed_by, r.status))
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
       setRequests(merged);
     } catch (err: unknown) {
@@ -214,6 +215,10 @@ export default function BloodRequests() {
         const dt = new Date(neededBy);
         if (Number.isNaN(dt.getTime())) {
           toast.error("Please enter a valid date for 'Needed By'.");
+          return;
+        }
+        if (dt.getTime() < Date.now()) {
+          toast.error("'Needed By' date & time cannot be in the past.");
           return;
         }
         neededByIso = dt.toISOString();
@@ -698,6 +703,7 @@ export default function BloodRequests() {
                   <Input
                     id="needed-by"
                     type="datetime-local"
+                    min={openModal ? getLocalDatetimeMin() : undefined}
                     value={neededBy}
                     onChange={(e) => setNeededBy(e.target.value)}
                   />
@@ -860,6 +866,14 @@ function RequestCard({
   const offerUrl = donorProfile ? buildWhatsAppUrl(donorProfile.whatsapp_number, donateMsg) : "#";
   const createdDate = new Date(request.created_at);
   const createdLabel = Number.isNaN(createdDate.getTime()) ? "—" : createdDate.toLocaleDateString();
+  const neededByDate = request.needed_by ? new Date(request.needed_by) : null;
+  const neededByLabel =
+    neededByDate && !Number.isNaN(neededByDate.getTime())
+      ? neededByDate.toLocaleString(undefined, {
+          dateStyle: "medium",
+          timeStyle: "short",
+        })
+      : null;
   const hasCoords = Number.isFinite(request.latitude) && Number.isFinite(request.longitude);
 
   return (
@@ -909,13 +923,19 @@ function RequestCard({
       </div>
 
       <div className="pt-3 border-t flex flex-col gap-2">
-        <div className="text-xs text-muted-foreground flex items-center justify-between">
+        <div className="text-xs text-muted-foreground flex items-center justify-between gap-2 flex-wrap">
           <span className="flex items-center gap-1">
             <MapPin className="w-3.5 h-3.5 text-primary" />
             {hasCoords
               ? `${request.latitude.toFixed(2)}, ${request.longitude.toFixed(2)}`
               : "Location pending"}
           </span>
+          {neededByLabel && (
+            <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400 font-medium">
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              By {neededByLabel}
+            </span>
+          )}
         </div>
 
         <div className="flex flex-col sm:flex-row gap-2 pt-1">

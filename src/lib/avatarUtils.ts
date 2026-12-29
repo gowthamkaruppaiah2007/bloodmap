@@ -7,7 +7,7 @@ import { supabase } from "@/integrations/supabase/client";
 export async function compressAndResizeImage(
   file: File,
   maxDimension: number = 400,
-  quality: number = 0.85
+  quality: number = 0.85,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -16,6 +16,10 @@ export async function compressAndResizeImage(
       img.onload = () => {
         let width = img.width;
         let height = img.height;
+
+        if (!width || !height) {
+          return reject(new Error("Invalid image file."));
+        }
 
         if (width > maxDimension || height > maxDimension) {
           if (width > height) {
@@ -33,7 +37,10 @@ export async function compressAndResizeImage(
 
         const ctx = canvas.getContext("2d");
         if (!ctx) {
-          return resolve(e.target?.result as string);
+          if (typeof e.target?.result === "string") {
+            return resolve(e.target.result);
+          }
+          return reject(new Error("Could not read image data."));
         }
 
         // Draw image smooth
@@ -45,10 +52,14 @@ export async function compressAndResizeImage(
         const compressedDataUrl = canvas.toDataURL("image/jpeg", quality);
         resolve(compressedDataUrl);
       };
-      img.onerror = (err) => reject(err);
-      img.src = e.target?.result as string;
+      img.onerror = () => reject(new Error("Failed to load image file."));
+      if (typeof e.target?.result === "string") {
+        img.src = e.target.result;
+      } else {
+        reject(new Error("Unsupported image format."));
+      }
     };
-    reader.onerror = (err) => reject(err);
+    reader.onerror = () => reject(new Error("Failed to read image file."));
     reader.readAsDataURL(file);
   });
 }
@@ -57,18 +68,14 @@ export async function compressAndResizeImage(
  * Uploads avatar image file or data URL to Supabase Storage 'avatars' bucket.
  * If storage bucket is not configured, seamlessly falls back to storing compressed data URL.
  */
-export async function processAndUploadAvatar(
-  userId: string,
-  file: File
-): Promise<string> {
+export async function processAndUploadAvatar(userId: string, file: File): Promise<string> {
   // 1. Compress image client-side first
   const compressedDataUrl = await compressAndResizeImage(file, 400, 0.85);
 
   try {
     // 2. Try Supabase Storage upload
-    const fileExt = file.name.split(".").pop() || "jpg";
-    const filePath = `${userId}/avatar_${Date.now()}.${fileExt}`;
-    
+    const filePath = `${userId}/avatar_${Date.now()}.jpg`;
+
     // Convert data URL to Blob for storage upload
     const response = await fetch(compressedDataUrl);
     const blob = await response.blob();
@@ -78,13 +85,13 @@ export async function processAndUploadAvatar(
       .upload(filePath, blob, {
         cacheControl: "3600",
         upsert: true,
-        contentType: file.type || "image/jpeg",
+        contentType: "image/jpeg",
       });
 
-    if (!uploadError && uploadData?.path) {
-      const { data: urlData } = supabase.storage
-        .from("avatars")
-        .getPublicUrl(uploadData.path);
+    if (uploadError) {
+      console.warn("Supabase storage upload failed, using Data URL fallback:", uploadError.message);
+    } else if (uploadData?.path) {
+      const { data: urlData } = supabase.storage.from("avatars").getPublicUrl(uploadData.path);
 
       if (urlData?.publicUrl) {
         return urlData.publicUrl;

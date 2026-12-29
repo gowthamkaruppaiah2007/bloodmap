@@ -8,7 +8,6 @@ import {
   Loader2,
   AlertCircle,
   Filter,
-  FileText,
   Heart,
   ArrowRight,
 } from "lucide-react";
@@ -26,6 +25,7 @@ import {
 import { BLOOD_GROUPS, type Donor } from "@/lib/donors";
 import { buildWhatsAppUrl, formatDistance, haversineKm } from "@/lib/distance";
 import { isBloodCompatible } from "@/lib/ml.functions";
+import { getCurrentCoordinates, triggerHaptic } from "@/lib/device";
 import type { BloodRequest } from "./BloodRequests";
 import Navbar from "@/components/Navbar";
 
@@ -38,80 +38,111 @@ export default function Home() {
   const [matchingRequests, setMatchingRequests] = useState<BloodRequest[]>([]);
   const [donorProfile, setDonorProfile] = useState<Donor | null>(null);
   const [loading, setLoading] = useState(true);
+  const [locating, setLocating] = useState(false);
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState<string>("all");
 
   useEffect(() => {
     document.title = "Find donors near you · BloodMap AI";
+    let cancelled = false;
     (async () => {
-      const { data: u } = await supabase.auth.getUser();
-      if (!u.user) return;
-      const { data: p } = await supabase
-        .from("profiles")
-        .select("user_type")
-        .eq("id", u.user.id)
-        .maybeSingle();
+      try {
+        const { data: u } = await supabase.auth.getUser();
+        if (!u.user || cancelled) return;
+        const { data: p } = await supabase
+          .from("profiles")
+          .select("user_type")
+          .eq("id", u.user.id)
+          .maybeSingle();
 
-      if (!p?.user_type) {
-        navigate("/onboarding");
-        return;
-      }
-
-      // Check if user is a registered donor
-      const { data: dData } = await supabase
-        .from("donors")
-        .select("*")
-        .eq("user_id", u.user.id)
-        .maybeSingle();
-
-      if (dData) {
-        const d = dData as Donor;
-        setDonorProfile(d);
-
-        // Fetch open requests matching this donor
-        const { data: openReqs } = await supabase.rpc("get_open_blood_requests");
-        if (openReqs) {
-          const compatible = (openReqs as Partial<BloodRequest>[]).filter(
-            (r) => r.blood_group && isBloodCompatible(d.blood_group, r.blood_group)
-          ) as BloodRequest[];
-          setMatchingRequests(compatible);
+        if (cancelled) return;
+        if (!p?.user_type) {
+          navigate("/onboarding");
+          return;
         }
+
+        // Check if user is a registered donor
+        const { data: dData } = await supabase
+          .from("donors")
+          .select("*")
+          .eq("user_id", u.user.id)
+          .maybeSingle();
+
+        if (dData && !cancelled) {
+          const d = dData as Donor;
+          setDonorProfile(d);
+
+          // Fetch open requests matching this donor
+          const { data: openReqs } = await supabase.rpc("get_open_blood_requests");
+          if (openReqs && !cancelled) {
+            const compatible = (openReqs as Partial<BloodRequest>[]).filter(
+              (r) => r.blood_group && isBloodCompatible(d.blood_group, r.blood_group),
+            ) as BloodRequest[];
+            setMatchingRequests(compatible);
+          }
+        }
+      } catch (err) {
+        console.warn("[Home] Failed to load user context:", err);
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [navigate]);
 
   useEffect(() => {
-    if (!("geolocation" in navigator)) {
-      setLoading(false);
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => setCenter({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-      () => toast.message("Enable location for nearest results"),
-      { enableHighAccuracy: true, timeout: 10000 },
-    );
+    let cancelled = false;
+    getCurrentCoordinates()
+      .then((coords) => {
+        if (!cancelled) setCenter(coords);
+      })
+      .catch(() => {
+        if (!cancelled) toast.message("Enable location for nearest results");
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+
     async function loadDonors() {
       setLoading(true);
-      const { data, error } = await supabase.rpc("get_available_donors");
-      setLoading(false);
-      if (error) return toast.error(error.message);
+      try {
+        const { data, error } = await supabase.rpc("get_available_donors");
+        if (cancelled) return;
+        if (error) {
+          toast.error(error.message);
+          return;
+        }
 
-      let list = (data as Donor[]) ?? [];
+        let list = ((data as Donor[]) ?? []).filter(
+          (d) => Number.isFinite(d.latitude) && Number.isFinite(d.longitude),
+        );
 
-      // Fetch profiles to guarantee avatar_url is attached for all donors
-      const { data: profs } = await supabase.from("profiles").select("id, avatar_url");
-      if (profs && profs.length > 0) {
-        const avatarMap = new Map(profs.map((p) => [p.id, p.avatar_url]));
-        list = list.map((d) => ({
-          ...d,
-          avatar_url: d.avatar_url || avatarMap.get(d.user_id) || null,
-        }));
+        // Fetch profiles to guarantee avatar_url is attached for all donors
+        try {
+          const { data: profs } = await supabase.from("profiles").select("id, avatar_url");
+          if (profs && profs.length > 0) {
+            const avatarMap = new Map(profs.map((p) => [p.id, p.avatar_url]));
+            list = list.map((d) => ({
+              ...d,
+              avatar_url: d.avatar_url || avatarMap.get(d.user_id) || null,
+            }));
+          }
+        } catch {
+          // ignore if profile listing is restricted by RLS
+        }
+
+        if (!cancelled) setDonors(list);
+      } catch (err: unknown) {
+        if (!cancelled) {
+          toast.error(err instanceof Error ? err.message : "Failed to load donors.");
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-
-      setDonors(list);
     }
 
     loadDonors();
@@ -124,6 +155,7 @@ export default function Home() {
       .subscribe();
 
     return () => {
+      cancelled = true;
       supabase.removeChannel(ch);
     };
   }, []);
@@ -131,25 +163,38 @@ export default function Home() {
   const enriched = useMemo(() => {
     const q = query.trim().toLowerCase();
     return donors
-      .map((d) => ({
-        ...d,
-        distanceKm: center ? haversineKm(center, { lat: d.latitude, lng: d.longitude }) : undefined,
-      }))
+      .map((d) => {
+        const dist =
+          center && Number.isFinite(d.latitude) && Number.isFinite(d.longitude)
+            ? haversineKm(center, { lat: d.latitude, lng: d.longitude })
+            : undefined;
+        return {
+          ...d,
+          distanceKm: dist != null && Number.isFinite(dist) ? dist : undefined,
+        };
+      })
       .filter((d) => (groupFilter === "all" ? true : d.blood_group === groupFilter))
       .filter((d) =>
-        q ? d.full_name.toLowerCase().includes(q) || d.blood_group.toLowerCase().includes(q) : true,
+        q
+          ? (d.full_name || "").toLowerCase().includes(q) ||
+            (d.blood_group || "").toLowerCase().includes(q)
+          : true,
       )
       .sort((a, b) => (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity));
   }, [donors, query, groupFilter, center]);
 
-  function searchNearby() {
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setCenter({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-        toast.success("Updated to your live location");
-      },
-      (err) => toast.error(err.message),
-    );
+  async function searchNearby() {
+    triggerHaptic();
+    setLocating(true);
+    try {
+      const coords = await getCurrentCoordinates();
+      setCenter(coords);
+      toast.success("Updated to your live location");
+    } catch (err: unknown) {
+      toast.error((err as Error)?.message || "Failed to retrieve location.");
+    } finally {
+      setLocating(false);
+    }
   }
 
   return (
@@ -167,7 +212,9 @@ export default function Home() {
               </div>
               <div>
                 <h2 className="font-extrabold text-foreground text-base sm:text-lg">
-                  {matchingRequests.length} Urgent Blood {matchingRequests.length === 1 ? "Request" : "Requests"} Match Your Blood Group ({donorProfile.blood_group})!
+                  {matchingRequests.length} Urgent Blood{" "}
+                  {matchingRequests.length === 1 ? "Request" : "Requests"} Match Your Blood Group (
+                  {donorProfile.blood_group})!
                 </h2>
                 <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
                   Patients are currently seeking blood donations that you can fulfill.
@@ -175,7 +222,11 @@ export default function Home() {
               </div>
             </div>
 
-            <Button asChild size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white shadow-glow shrink-0 w-full sm:w-auto">
+            <Button
+              asChild
+              size="sm"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white shadow-glow shrink-0 w-full sm:w-auto"
+            >
               <Link to="/requests">
                 View & Offer Donation <ArrowRight className="w-4 h-4 ml-1" />
               </Link>
@@ -203,7 +254,7 @@ export default function Home() {
         </section>
 
         {/* Map View Container */}
-        <section className="glass-card rounded-2xl overflow-hidden h-[340px] sm:h-[460px] relative shadow-md">
+        <section className="glass-card rounded-2xl overflow-hidden h-[340px] sm:h-[460px] relative z-0 isolate shadow-md">
           <Suspense
             fallback={
               <div className="absolute inset-0 grid place-items-center text-muted-foreground">
@@ -245,8 +296,18 @@ export default function Home() {
               </Select>
             </div>
 
-            <Button onClick={searchNearby} className="shadow-glow font-semibold" size="default">
-              <MapPin className="w-4 h-4 mr-2" /> Search nearby
+            <Button
+              onClick={searchNearby}
+              disabled={locating}
+              className="shadow-glow font-semibold"
+              size="default"
+            >
+              {locating ? (
+                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+              ) : (
+                <MapPin className="w-4 h-4 mr-2" />
+              )}
+              Search nearby
             </Button>
           </div>
         </section>
@@ -283,12 +344,14 @@ export default function Home() {
 
 function Stat({ label, value, icon }: { label: string; value: string; icon: React.ReactNode }) {
   return (
-    <div className="glass-card rounded-2xl p-4 sm:p-5 flex items-center gap-4">
+    <div className="glass-card rounded-2xl p-4 sm:p-5 flex items-center gap-4 min-w-0">
       <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
         {icon}
       </div>
-      <div>
-        <div className="text-xs uppercase tracking-wider text-muted-foreground font-semibold">{label}</div>
+      <div className="min-w-0 flex-1">
+        <div className="text-xs uppercase tracking-wider text-muted-foreground font-semibold">
+          {label}
+        </div>
         <div className="text-base sm:text-lg font-bold mt-0.5 truncate">{value}</div>
       </div>
     </div>
@@ -296,30 +359,40 @@ function Stat({ label, value, icon }: { label: string; value: string; icon: Reac
 }
 
 function DonorCard({ donor }: { donor: Donor & { distanceKm?: number } }) {
-  const waMsg = `Hello,\n\nI found your profile on BloodMap AI.\nI urgently need ${donor.blood_group} blood.\n\nCan you please help?`;
+  const [imgBroken, setImgBroken] = useState(false);
+  const safeName = donor.full_name || "Donor";
+  const waUrl = buildWhatsAppUrl(
+    donor.whatsapp_number,
+    `Hello,\n\nI found your profile on BloodMap AI.\nI urgently need ${donor.blood_group} blood.\n\nCan you please help?`,
+  );
+  const initials =
+    safeName
+      .split(" ")
+      .filter(Boolean)
+      .map((n) => n[0])
+      .join("")
+      .toUpperCase()
+      .slice(0, 2) || "DR";
+
   return (
     <div className="glass-card rounded-2xl p-5 hover:shadow-glow transition-all hover:-translate-y-1 flex flex-col justify-between space-y-4 border border-white/20">
       <div>
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
-            {donor.avatar_url ? (
+          <div className="flex items-center gap-3 min-w-0">
+            {donor.avatar_url && !imgBroken ? (
               <img
                 src={donor.avatar_url}
-                alt={donor.full_name}
+                alt={safeName}
+                onError={() => setImgBroken(true)}
                 className="w-12 h-12 rounded-2xl object-cover border-2 border-primary/30 shadow-md shrink-0"
               />
             ) : (
               <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-primary/15 to-rose-500/20 border border-primary/20 flex items-center justify-center font-extrabold text-primary text-sm shrink-0">
-                {donor.full_name
-                  .split(" ")
-                  .map((n) => n[0])
-                  .join("")
-                  .toUpperCase()
-                  .slice(0, 2)}
+                {initials}
               </div>
             )}
-            <div>
-              <div className="font-bold text-lg leading-snug">{donor.full_name}</div>
+            <div className="min-w-0">
+              <div className="font-bold text-lg leading-snug break-words">{safeName}</div>
               <div className="text-xs sm:text-sm text-muted-foreground">
                 {donor.distanceKm != null
                   ? `${formatDistance(donor.distanceKm)} away`
@@ -334,7 +407,7 @@ function DonorCard({ donor }: { donor: Donor & { distanceKm?: number } }) {
         <div className="mt-4 text-xs sm:text-sm text-muted-foreground space-y-1">
           <div>
             <span className="font-medium text-foreground">Available Days:</span>{" "}
-            {(donor.available_days || []).map((d) => d.slice(0, 3)).join(", ") || "—"}
+            {(donor.available_days || []).map((d) => String(d).slice(0, 3)).join(", ") || "—"}
           </div>
           <div>
             <span className="font-medium text-foreground">Hours:</span> {donor.start_time || "—"} –{" "}
@@ -347,11 +420,22 @@ function DonorCard({ donor }: { donor: Donor & { distanceKm?: number } }) {
         <Button asChild variant="outline" size="sm" className="flex-1">
           <Link to={`/donors/${donor.id}`}>View details</Link>
         </Button>
-        <Button asChild size="sm" className="flex-1 shadow-glow">
-          <a href={buildWhatsAppUrl(donor.whatsapp_number, waMsg)} target="_blank" rel="noreferrer">
+        {waUrl === "#" ? (
+          <Button
+            size="sm"
+            className="flex-1"
+            variant="secondary"
+            onClick={() => toast.error("This donor has no valid WhatsApp number.")}
+          >
             <MessageCircle className="w-4 h-4 mr-1" /> WhatsApp
-          </a>
-        </Button>
+          </Button>
+        ) : (
+          <Button asChild size="sm" className="flex-1 shadow-glow">
+            <a href={waUrl} target="_blank" rel="noreferrer">
+              <MessageCircle className="w-4 h-4 mr-1" /> WhatsApp
+            </a>
+          </Button>
+        )}
       </div>
     </div>
   );

@@ -28,21 +28,53 @@ export default function ResetPasswordPage() {
 
   useEffect(() => {
     document.title = "Reset Password · BloodMap AI";
-    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === "PASSWORD_RECOVERY" || session) {
-        setHasSession(true);
-        setStep("password");
-        setReady(true);
+    let mounted = true;
+    let unsubscribe: (() => void) | undefined;
+
+    try {
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+      const errDesc =
+        searchParams.get("error_description") ||
+        hashParams.get("error_description") ||
+        searchParams.get("error") ||
+        hashParams.get("error");
+      if (errDesc) {
+        toast.error(decodeURIComponent(errDesc.replace(/\+/g, " ")), { duration: 7000 });
+        window.history.replaceState({}, document.title, window.location.pathname);
       }
-    });
-    supabase.auth.getSession().then(({ data }) => {
-      if (data.session) {
-        setHasSession(true);
-        setStep("password");
-      }
-      setReady(true);
-    });
-    return () => sub.subscription.unsubscribe();
+
+      const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+        if (!mounted) return;
+        if (event === "PASSWORD_RECOVERY" || session) {
+          setHasSession(true);
+          setStep("password");
+          setReady(true);
+        }
+      });
+      unsubscribe = () => sub.subscription.unsubscribe();
+
+      supabase.auth
+        .getSession()
+        .then(({ data }) => {
+          if (!mounted) return;
+          if (data?.session) {
+            setHasSession(true);
+            setStep("password");
+          }
+          setReady(true);
+        })
+        .catch(() => {
+          if (mounted) setReady(true);
+        });
+    } catch {
+      if (mounted) setReady(true);
+    }
+
+    return () => {
+      mounted = false;
+      unsubscribe?.();
+    };
   }, []);
 
   // Step 1: Send OTP to user email via SMTP
@@ -51,24 +83,42 @@ export default function ResetPasswordPage() {
     const cleanEmail = email.trim();
     if (!cleanEmail) return toast.error("Please enter a valid email address.");
     setLoading(true);
+    try {
+      const redirectTo =
+        typeof window !== "undefined" && /^https?:\/\//i.test(window.location.origin)
+          ? `${window.location.origin}/reset-password`
+          : undefined;
 
-    let { error } = await supabase.auth.resetPasswordForEmail(cleanEmail);
-    if (error) {
-      const retry = await supabase.auth.signInWithOtp({ email: cleanEmail });
-      if (!retry.error) error = null;
-      else error = retry.error;
-    }
-
-    setLoading(false);
-    if (error) {
-      if (/rate limit/i.test(error.message)) {
-        return toast.error("Email rate limit exceeded. Please wait a few minutes or check Custom SMTP in Supabase.");
+      let { error } = await supabase.auth.resetPasswordForEmail(
+        cleanEmail,
+        redirectTo ? { redirectTo } : undefined,
+      );
+      if (error) {
+        const retry = await supabase.auth.signInWithOtp({ email: cleanEmail });
+        if (!retry.error) error = null;
+        else error = retry.error;
       }
-      return toast.error(error.message);
-    }
 
-    toast.success("6-digit OTP code sent! Check your email inbox & Spam folder.", { duration: 6000 });
-    setStep("otp");
+      if (error) {
+        if (/rate limit/i.test(error.message)) {
+          toast.error(
+            "Email rate limit exceeded. Please wait a few minutes or check Custom SMTP in Supabase.",
+          );
+          return;
+        }
+        toast.error(error.message);
+        return;
+      }
+
+      toast.success("6-digit OTP code sent! Check your email inbox & Spam folder.", {
+        duration: 6000,
+      });
+      setStep("otp");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to send OTP email.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   // Step 2: Validate 6-digit OTP code entered in UI
@@ -79,28 +129,35 @@ export default function ResetPasswordPage() {
       return toast.error("Please enter the complete 6-digit OTP code.");
     }
     setLoading(true);
-
-    let { error } = await supabase.auth.verifyOtp({
-      email: email.trim(),
-      token: cleanToken,
-      type: "recovery",
-    });
-
-    if (error) {
-      const retry = await supabase.auth.verifyOtp({
+    try {
+      let { error } = await supabase.auth.verifyOtp({
         email: email.trim(),
         token: cleanToken,
-        type: "email",
+        type: "recovery",
       });
-      if (!retry.error) error = null;
+
+      if (error) {
+        const retry = await supabase.auth.verifyOtp({
+          email: email.trim(),
+          token: cleanToken,
+          type: "email",
+        });
+        if (!retry.error) error = null;
+      }
+
+      if (error) {
+        toast.error(error.message || "Invalid or expired OTP code.");
+        return;
+      }
+
+      toast.success("OTP Verified Successfully! Now enter your new password.");
+      setHasSession(true);
+      setStep("password");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to verify OTP code.");
+    } finally {
+      setLoading(false);
     }
-
-    setLoading(false);
-    if (error) return toast.error(error.message || "Invalid or expired OTP code.");
-
-    toast.success("OTP Verified Successfully! Now enter your new password.");
-    setHasSession(true);
-    setStep("password");
   }
 
   // Step 3: Set new password
@@ -109,14 +166,20 @@ export default function ResetPasswordPage() {
     if (password.length < 6) return toast.error("Password must be at least 6 characters.");
     if (password !== confirm) return toast.error("Passwords do not match.");
     setLoading(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password });
+      if (error) {
+        toast.error(error.message);
+        return;
+      }
 
-    const { error } = await supabase.auth.updateUser({ password });
-    setLoading(false);
-
-    if (error) return toast.error(error.message);
-
-    toast.success("Password updated successfully! Redirecting...");
-    navigate("/home");
+      toast.success("Password updated successfully! Redirecting...");
+      navigate("/home");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to update password.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
@@ -127,7 +190,7 @@ export default function ResetPasswordPage() {
           <Droplet className="w-6 h-6 fill-primary" /> BloodMap AI
         </div>
 
-        <div className="glass-card rounded-2xl p-8">
+        <div className="glass-card rounded-2xl p-5 sm:p-8">
           {/* Step Badge Indicator */}
           <div className="flex items-center justify-between border-b border-border pb-4 mb-6">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -141,9 +204,15 @@ export default function ResetPasswordPage() {
               </span>
             </div>
             <div className="flex gap-1">
-              <span className={`h-2 w-6 rounded-full transition-all ${step === "email" ? "bg-primary" : "bg-primary/30"}`} />
-              <span className={`h-2 w-6 rounded-full transition-all ${step === "otp" ? "bg-primary" : "bg-primary/30"}`} />
-              <span className={`h-2 w-6 rounded-full transition-all ${step === "password" ? "bg-primary" : "bg-primary/30"}`} />
+              <span
+                className={`h-2 w-6 rounded-full transition-all ${step === "email" ? "bg-primary" : "bg-primary/30"}`}
+              />
+              <span
+                className={`h-2 w-6 rounded-full transition-all ${step === "otp" ? "bg-primary" : "bg-primary/30"}`}
+              />
+              <span
+                className={`h-2 w-6 rounded-full transition-all ${step === "password" ? "bg-primary" : "bg-primary/30"}`}
+              />
             </div>
           </div>
 
@@ -157,7 +226,8 @@ export default function ResetPasswordPage() {
               <div>
                 <h1 className="text-2xl font-bold">Forgot Password?</h1>
                 <p className="text-sm text-muted-foreground mt-1">
-                  Enter your registered email address below to receive a 6-digit OTP verification code via email.
+                  Enter your registered email address below to receive a 6-digit OTP verification
+                  code via email.
                 </p>
               </div>
 
@@ -175,7 +245,12 @@ export default function ResetPasswordPage() {
               </div>
 
               <div className="pt-2 space-y-2">
-                <Button type="submit" disabled={loading || !email} className="w-full shadow-glow" size="lg">
+                <Button
+                  type="submit"
+                  disabled={loading || !email}
+                  className="w-full shadow-glow"
+                  size="lg"
+                >
                   {loading && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
                   Send OTP Code
                 </Button>
@@ -192,12 +267,16 @@ export default function ResetPasswordPage() {
               <div>
                 <h1 className="text-2xl font-bold">Enter Verification OTP</h1>
                 <p className="text-sm text-muted-foreground mt-1">
-                  We sent a 6-digit OTP code to <span className="font-semibold text-foreground">{email}</span>. Please enter it below.
+                  We sent a 6-digit OTP code to{" "}
+                  <span className="font-semibold text-foreground">{email}</span>. Please enter it
+                  below.
                 </p>
               </div>
 
               <div className="space-y-3 flex flex-col items-center py-2">
-                <Label htmlFor="r-otp" className="w-full text-left">6-Digit OTP Code</Label>
+                <Label htmlFor="r-otp" className="w-full text-left">
+                  6-Digit OTP Code
+                </Label>
                 <InputOTP
                   id="r-otp"
                   maxLength={6}
@@ -206,15 +285,33 @@ export default function ResetPasswordPage() {
                   containerClassName="justify-center py-2"
                 >
                   <InputOTPGroup>
-                    <InputOTPSlot index={0} className="w-10 h-12 text-lg font-bold text-primary" />
-                    <InputOTPSlot index={1} className="w-10 h-12 text-lg font-bold text-primary" />
-                    <InputOTPSlot index={2} className="w-10 h-12 text-lg font-bold text-primary" />
+                    <InputOTPSlot
+                      index={0}
+                      className="w-9 sm:w-10 h-11 sm:h-12 text-lg font-bold text-primary"
+                    />
+                    <InputOTPSlot
+                      index={1}
+                      className="w-9 sm:w-10 h-11 sm:h-12 text-lg font-bold text-primary"
+                    />
+                    <InputOTPSlot
+                      index={2}
+                      className="w-9 sm:w-10 h-11 sm:h-12 text-lg font-bold text-primary"
+                    />
                   </InputOTPGroup>
                   <InputOTPSeparator />
                   <InputOTPGroup>
-                    <InputOTPSlot index={3} className="w-10 h-12 text-lg font-bold text-primary" />
-                    <InputOTPSlot index={4} className="w-10 h-12 text-lg font-bold text-primary" />
-                    <InputOTPSlot index={5} className="w-10 h-12 text-lg font-bold text-primary" />
+                    <InputOTPSlot
+                      index={3}
+                      className="w-9 sm:w-10 h-11 sm:h-12 text-lg font-bold text-primary"
+                    />
+                    <InputOTPSlot
+                      index={4}
+                      className="w-9 sm:w-10 h-11 sm:h-12 text-lg font-bold text-primary"
+                    />
+                    <InputOTPSlot
+                      index={5}
+                      className="w-9 sm:w-10 h-11 sm:h-12 text-lg font-bold text-primary"
+                    />
                   </InputOTPGroup>
                 </InputOTP>
               </div>
@@ -238,7 +335,12 @@ export default function ResetPasswordPage() {
               </div>
 
               <div className="pt-2">
-                <Button type="submit" disabled={loading || otpToken.length < 6} className="w-full shadow-glow" size="lg">
+                <Button
+                  type="submit"
+                  disabled={loading || otpToken.length < 6}
+                  className="w-full shadow-glow"
+                  size="lg"
+                >
                   {loading && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
                   Verify OTP Code
                 </Button>
@@ -282,7 +384,12 @@ export default function ResetPasswordPage() {
               </div>
 
               <div className="pt-2">
-                <Button type="submit" disabled={loading || !password || !confirm} className="w-full shadow-glow" size="lg">
+                <Button
+                  type="submit"
+                  disabled={loading || !password || !confirm}
+                  className="w-full shadow-glow"
+                  size="lg"
+                >
                   {loading && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
                   Save New Password
                 </Button>

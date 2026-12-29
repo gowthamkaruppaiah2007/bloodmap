@@ -1,5 +1,4 @@
-import { useState, useEffect } from "react";
-import { Link } from "react-router-dom";
+import { useState, useEffect, useCallback } from "react";
 import {
   Droplet,
   TrendingUp,
@@ -7,11 +6,9 @@ import {
   AlertTriangle,
   Loader2,
   Activity,
-  ArrowLeft,
   Sparkles,
   CheckCircle2,
   XCircle,
-  ShieldCheck,
 } from "lucide-react";
 import {
   AreaChart,
@@ -43,6 +40,7 @@ export default function DemandForecast() {
   const [region, setRegion] = useState<string>("Global");
   const [forecastData, setForecastData] = useState<DemandForecastResult | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   // AI Donor Eligibility Evaluator state
   const [testAge, setTestAge] = useState<number | string>(25);
@@ -55,47 +53,70 @@ export default function DemandForecast() {
     reasons: string[];
   } | null>(null);
 
+  const loadForecast = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await forecastDemand({ horizonDays: horizon, bloodGroup, region });
+      setForecastData(res);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to load demand forecast.");
+    } finally {
+      setLoading(false);
+    }
+  }, [horizon, bloodGroup, region]);
+
   useEffect(() => {
     document.title = "Demand Forecast & Eligibility · BloodMap AI";
-    loadForecast();
   }, []);
 
-  async function loadForecast() {
-    setLoading(true);
-    const res = await forecastDemand({ horizonDays: horizon, bloodGroup, region });
-    setForecastData(res);
-    setLoading(false);
+  useEffect(() => {
+    loadForecast();
+  }, [loadForecast]);
+
+  function formatLocalDate(dateStr: string, options: Intl.DateTimeFormatOptions) {
+    const dt = new Date(`${dateStr}T00:00:00`);
+    if (Number.isNaN(dt.getTime())) return dateStr;
+    return dt.toLocaleDateString(undefined, options);
   }
 
   function handleEvaluateEligibility(e: React.FormEvent) {
     e.preventDefault();
-    const ageVal = typeof testAge === "number" ? testAge : parseFloat(testAge as string) || 0;
-    const weightVal = typeof testWeight === "number" ? testWeight : parseFloat(testWeight as string) || 0;
-    const hgbVal = typeof testHgb === "number" ? testHgb : parseFloat(testHgb as string) || 0;
+    const ageVal = typeof testAge === "number" ? testAge : parseFloat(String(testAge));
+    const weightVal = typeof testWeight === "number" ? testWeight : parseFloat(String(testWeight));
+    const hgbVal = typeof testHgb === "number" ? testHgb : parseFloat(String(testHgb));
 
     const reasons: string[] = [];
     let eligible = true;
 
-    if (ageVal < 18 || ageVal > 65) {
+    if (!Number.isFinite(ageVal) || ageVal < 18 || ageVal > 65) {
       eligible = false;
-      reasons.push(`Age must be between 18 and 65 years (given: ${ageVal || 0})`);
+      reasons.push(
+        `Age must be between 18 and 65 years (given: ${Number.isFinite(ageVal) ? ageVal : "invalid"})`,
+      );
     } else {
       reasons.push(`Age ${ageVal} is within eligible donor range (18–65 years)`);
     }
 
-    if (weightVal < 50) {
+    if (!Number.isFinite(weightVal) || weightVal < 50) {
       eligible = false;
-      reasons.push(`Weight must be at least 50 kg (given: ${weightVal || 0} kg)`);
+      reasons.push(
+        `Weight must be at least 50 kg (given: ${Number.isFinite(weightVal) ? weightVal : "invalid"} kg)`,
+      );
     } else {
       reasons.push(`Weight ${weightVal} kg meets minimum requirement (>= 50 kg)`);
     }
 
-    if (hgbVal < 12.5) {
+    if (!Number.isFinite(hgbVal) || hgbVal < 12.5) {
       eligible = false;
-      reasons.push(`Hemoglobin level must be >= 12.5 g/dL (given: ${hgbVal || 0} g/dL)`);
+      reasons.push(
+        `Hemoglobin level must be >= 12.5 g/dL (given: ${Number.isFinite(hgbVal) ? hgbVal : "invalid"} g/dL)`,
+      );
     } else {
       reasons.push(`Hemoglobin ${hgbVal} g/dL is healthy for blood donation`);
     }
+
+    reasons.push(`Recorded blood group: ${testBg}`);
 
     const confidence = eligible ? 0.88 : 0.82;
     setEvalResult({
@@ -149,7 +170,7 @@ export default function DemandForecast() {
               </SelectContent>
             </Select>
 
-            <Select value={horizon.toString()} onValueChange={(v) => setHorizon(parseInt(v))}>
+            <Select value={horizon.toString()} onValueChange={(v) => setHorizon(parseInt(v, 10))}>
               <SelectTrigger className="w-[110px] sm:w-[120px]">
                 <SelectValue />
               </SelectTrigger>
@@ -187,10 +208,7 @@ export default function DemandForecast() {
             title="Peak Demand Day"
             value={
               forecastData?.peakDay
-                ? new Date(forecastData.peakDay).toLocaleDateString(undefined, {
-                    month: "short",
-                    day: "numeric",
-                  })
+                ? formatLocalDate(forecastData.peakDay, { month: "short", day: "numeric" })
                 : "—"
             }
             icon={<Calendar className="w-5 h-5 text-blue-500" />}
@@ -201,14 +219,23 @@ export default function DemandForecast() {
         <section className="glass-card rounded-3xl p-4 sm:p-8 space-y-4 shadow-lg border border-border">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <h2 className="text-lg sm:text-xl font-bold flex items-center gap-2">
-              <TrendingUp className="w-5 h-5 text-primary" /> Projected Request Volume ({horizon} Days)
+              <TrendingUp className="w-5 h-5 text-primary" /> Projected Request Volume ({horizon}{" "}
+              Days)
             </h2>
             <span className="text-xs text-muted-foreground bg-muted px-3 py-1 rounded-full w-fit">
               Confidence Interval: 90%
             </span>
           </div>
 
-          {loading || !forecastData ? (
+          {error ? (
+            <div className="h-[280px] sm:h-[320px] flex flex-col items-center justify-center gap-3 text-center">
+              <AlertTriangle className="w-8 h-8 text-destructive" />
+              <p className="text-sm text-muted-foreground">{error}</p>
+              <Button variant="outline" size="sm" onClick={loadForecast}>
+                Retry
+              </Button>
+            </div>
+          ) : loading || !forecastData ? (
             <div className="h-[280px] sm:h-[320px] grid place-items-center text-muted-foreground">
               <Loader2 className="w-6 h-6 animate-spin text-primary" />
             </div>
@@ -234,9 +261,10 @@ export default function DemandForecast() {
                   <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
                   <Tooltip
                     contentStyle={{
-                      backgroundColor: "rgba(255, 255, 255, 0.95)",
+                      backgroundColor: "var(--popover)",
+                      color: "var(--popover-foreground)",
                       borderRadius: "12px",
-                      border: "1px solid #e5e7eb",
+                      border: "1px solid var(--border)",
                       boxShadow: "0 10px 30px -10px rgba(0,0,0,0.15)",
                     }}
                   />
@@ -275,9 +303,14 @@ export default function DemandForecast() {
             </div>
           </div>
 
-          <form onSubmit={handleEvaluateEligibility} className="grid sm:grid-cols-2 md:grid-cols-4 gap-4 pt-2">
+          <form
+            onSubmit={handleEvaluateEligibility}
+            className="grid sm:grid-cols-2 md:grid-cols-4 gap-4 pt-2"
+          >
             <div className="space-y-1.5">
-              <Label htmlFor="t-age" className="font-semibold text-xs">Age (Years)</Label>
+              <Label htmlFor="t-age" className="font-semibold text-xs">
+                Age (Years)
+              </Label>
               <Input
                 id="t-age"
                 type="number"
@@ -288,7 +321,9 @@ export default function DemandForecast() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="t-weight" className="font-semibold text-xs">Weight (kg)</Label>
+              <Label htmlFor="t-weight" className="font-semibold text-xs">
+                Weight (kg)
+              </Label>
               <Input
                 id="t-weight"
                 type="number"
@@ -299,7 +334,9 @@ export default function DemandForecast() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="t-hgb" className="font-semibold text-xs">Hemoglobin (g/dL)</Label>
+              <Label htmlFor="t-hgb" className="font-semibold text-xs">
+                Hemoglobin (g/dL)
+              </Label>
               <Input
                 id="t-hgb"
                 type="number"
@@ -311,7 +348,9 @@ export default function DemandForecast() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="t-bg" className="font-semibold text-xs">Blood Group</Label>
+              <Label htmlFor="t-bg" className="font-semibold text-xs">
+                Blood Group
+              </Label>
               <select
                 id="t-bg"
                 value={testBg}
@@ -319,7 +358,9 @@ export default function DemandForecast() {
                 className="w-full h-10 rounded-md border border-input bg-background px-3 py-2 text-sm focus:ring-2 focus:ring-primary"
               >
                 {BLOOD_GROUPS.map((bg) => (
-                  <option key={bg} value={bg}>{bg}</option>
+                  <option key={bg} value={bg}>
+                    {bg}
+                  </option>
                 ))}
               </select>
             </div>
@@ -332,7 +373,9 @@ export default function DemandForecast() {
           </form>
 
           {evalResult && (
-            <div className={`mt-4 p-4 rounded-2xl border ${evalResult.status === "Eligible" ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-950 dark:text-emerald-200" : "bg-rose-500/10 border-rose-500/30 text-rose-950 dark:text-rose-200"}`}>
+            <div
+              className={`mt-4 p-4 rounded-2xl border ${evalResult.status === "Eligible" ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-950 dark:text-emerald-200" : "bg-rose-500/10 border-rose-500/30 text-rose-950 dark:text-rose-200"}`}
+            >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 font-bold text-lg">
                   {evalResult.status === "Eligible" ? (
@@ -358,7 +401,9 @@ export default function DemandForecast() {
 
         {/* Daily Forecast Breakdown Table */}
         <section className="glass-card rounded-3xl p-4 sm:p-6 border border-border shadow-lg">
-          <h3 className="font-bold text-base sm:text-lg mb-4">Daily Time-Series Forecast Breakdown</h3>
+          <h3 className="font-bold text-base sm:text-lg mb-4">
+            Daily Time-Series Forecast Breakdown
+          </h3>
           {loading || !forecastData ? (
             <div className="py-8 grid place-items-center">
               <Loader2 className="w-5 h-5 animate-spin" />
@@ -380,7 +425,7 @@ export default function DemandForecast() {
                     return (
                       <tr key={pt.date} className="border-b hover:bg-muted/30">
                         <td className="py-3 px-2 font-medium">
-                          {new Date(pt.date).toLocaleDateString(undefined, {
+                          {formatLocalDate(pt.date, {
                             weekday: "short",
                             month: "short",
                             day: "numeric",
@@ -422,12 +467,12 @@ export default function DemandForecast() {
 
 function StatCard({ title, value, icon }: { title: string; value: string; icon: React.ReactNode }) {
   return (
-    <div className="glass-card rounded-2xl p-4 sm:p-5 flex items-center gap-3 sm:gap-4 border border-border shadow-md">
+    <div className="glass-card rounded-2xl p-4 sm:p-5 flex items-center gap-3 sm:gap-4 border border-border shadow-md min-w-0">
       <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-muted flex items-center justify-center shrink-0">
         {icon}
       </div>
-      <div>
-        <div className="text-[10px] sm:text-xs uppercase tracking-wider text-muted-foreground font-semibold">
+      <div className="min-w-0 flex-1">
+        <div className="text-[10px] sm:text-xs uppercase tracking-wider text-muted-foreground font-semibold truncate">
           {title}
         </div>
         <div className="text-base sm:text-xl font-bold mt-0.5 truncate">{value}</div>

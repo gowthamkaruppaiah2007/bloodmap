@@ -14,42 +14,51 @@ export default function Onboarding() {
 
   async function choose(type: "seeker" | "donor") {
     setLoading(type);
-    const { data: u } = await supabase.auth.getUser();
-    if (!u.user) {
+    try {
+      const { data: u } = await supabase.auth.getUser();
+      if (!u.user) {
+        toast.error("Please sign in to continue.");
+        navigate("/auth");
+        return;
+      }
+      const { data: profile } = await supabase
+        .from("profiles")
+        .select("full_name, phone")
+        .eq("id", u.user.id)
+        .maybeSingle();
+
+      const fullName =
+        profile?.full_name?.trim() ||
+        (u.user.user_metadata?.full_name as string) ||
+        (u.user.user_metadata?.name as string) ||
+        u.user.email?.split("@")[0] ||
+        "User";
+
+      const { error } = await supabase.from("profiles").upsert(
+        {
+          id: u.user.id,
+          full_name: fullName,
+          email: u.user.email ?? "",
+          phone: profile?.phone ?? (u.user.user_metadata?.phone as string) ?? "",
+          user_type: type,
+        },
+        { onConflict: "id" },
+      );
+
+      if (error) {
+        toast.error(error.message);
+        return;
+      }
+      if (type === "seeker") {
+        toast.success("Welcome! Finding nearby donors…");
+        navigate("/home");
+      } else {
+        navigate("/donor-setup");
+      }
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Could not save your selection.");
+    } finally {
       setLoading(null);
-      return;
-    }
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("full_name, phone")
-      .eq("id", u.user.id)
-      .maybeSingle();
-
-    const fullName =
-      profile?.full_name?.trim() ||
-      (u.user.user_metadata?.full_name as string) ||
-      (u.user.user_metadata?.name as string) ||
-      u.user.email?.split("@")[0] ||
-      "User";
-
-    const { error } = await supabase.from("profiles").upsert(
-      {
-        id: u.user.id,
-        full_name: fullName,
-        email: u.user.email ?? "",
-        phone: profile?.phone ?? (u.user.user_metadata?.phone as string) ?? "",
-        user_type: type,
-      },
-      { onConflict: "id" }
-    );
-
-    setLoading(null);
-    if (error) return toast.error(error.message);
-    if (type === "seeker") {
-      toast.success("Welcome! Finding nearby donors…");
-      navigate("/home");
-    } else {
-      navigate("/donor-setup");
     }
   }
 
@@ -75,6 +84,7 @@ export default function Onboarding() {
             cta="Find donors"
             onClick={() => choose("seeker")}
             loading={loading === "seeker"}
+            disabled={loading !== null}
             accent="ring-primary/30"
           />
           <Card
@@ -84,6 +94,7 @@ export default function Onboarding() {
             cta="Register as donor"
             onClick={() => choose("donor")}
             loading={loading === "donor"}
+            disabled={loading !== null}
             accent="ring-primary/40"
             primary
           />
@@ -100,6 +111,7 @@ function Card({
   cta,
   onClick,
   loading,
+  disabled,
   primary,
 }: {
   icon: React.ReactNode;
@@ -108,14 +120,15 @@ function Card({
   cta: string;
   onClick: () => void;
   loading: boolean;
+  disabled?: boolean;
   accent: string;
   primary?: boolean;
 }) {
   return (
     <button
       onClick={onClick}
-      disabled={loading}
-      className={`group text-left rounded-3xl p-8 transition-all hover:-translate-y-1 hover:shadow-glow ${
+      disabled={disabled ?? loading}
+      className={`group text-left rounded-3xl p-8 transition-all hover:-translate-y-1 hover:shadow-glow disabled:opacity-70 disabled:hover:translate-y-0 ${
         primary ? "bg-primary text-primary-foreground" : "glass-card"
       }`}
     >

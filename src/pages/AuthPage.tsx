@@ -14,12 +14,37 @@ import {
   InputOTPSeparator,
 } from "@/components/ui/input-otp";
 
+function getAuthRedirectUrl(path: string): string {
+  const configured = (import.meta.env.VITE_APP_URL || "").trim().replace(/\/+$/, "");
+  if (configured) return `${configured}${path}`;
+  if (typeof window !== "undefined" && /^https?:\/\//i.test(window.location.origin)) {
+    return `${window.location.origin}${path}`;
+  }
+  return path;
+}
+
 export default function AuthPage() {
   const navigate = useNavigate();
   const [tab, setTab] = useState<"login" | "register">("login");
 
   useEffect(() => {
     document.title = "Sign in · BloodMap AI";
+    // Surface OAuth redirect errors (e.g. cancelled Google login) instead of failing silently
+    try {
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+      const errDesc =
+        searchParams.get("error_description") ||
+        hashParams.get("error_description") ||
+        searchParams.get("error") ||
+        hashParams.get("error");
+      if (errDesc) {
+        toast.error(decodeURIComponent(errDesc.replace(/\+/g, " ")), { duration: 7000 });
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    } catch {
+      // ignore URL parsing errors
+    }
   }, []);
 
   return (
@@ -64,7 +89,7 @@ export default function AuthPage() {
           <div className="lg:hidden flex items-center gap-2 text-xl font-bold text-primary mb-8 justify-center">
             <Droplet className="w-6 h-6 fill-primary" /> BloodMap AI
           </div>
-          <div className="glass-card rounded-2xl p-8">
+          <div className="glass-card rounded-2xl p-5 sm:p-8">
             <Tabs value={tab} onValueChange={(v) => setTab(v as "login" | "register")}>
               <TabsList className="grid grid-cols-2 w-full mb-6">
                 <TabsTrigger value="login">Login</TabsTrigger>
@@ -122,41 +147,51 @@ function LoginForm() {
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
+    const cleanEmail = email.trim();
+    if (!cleanEmail) return toast.error("Please enter your email address.");
     setLoading(true);
-    const ADMIN_EMAIL = "gowthampooncholai@gmail.com";
-    const ADMIN_PASSWORD = "9626652426";
-    const isAdmin = email.trim().toLowerCase() === ADMIN_EMAIL && password === ADMIN_PASSWORD;
+    try {
+      const ADMIN_EMAIL = "gowthampooncholai@gmail.com";
+      const ADMIN_PASSWORD = "9626652426";
+      const isAdmin = cleanEmail.toLowerCase() === ADMIN_EMAIL && password === ADMIN_PASSWORD;
 
-    let { error } = await supabase.auth.signInWithPassword({
-      email: isAdmin ? ADMIN_EMAIL : email,
-      password,
-    });
-    if (error && isAdmin && /invalid/i.test(error.message)) {
-      // First-time admin: create the account, then sign in.
-      const { error: signUpErr } = await supabase.auth.signUp({
-        email: ADMIN_EMAIL,
-        password: ADMIN_PASSWORD,
-        options: { data: { full_name: "Administrator" } },
+      let { error } = await supabase.auth.signInWithPassword({
+        email: isAdmin ? ADMIN_EMAIL : cleanEmail,
+        password,
       });
-      if (signUpErr && !/registered/i.test(signUpErr.message)) {
-        setLoading(false);
-        return toast.error(signUpErr.message);
+      if (error && isAdmin && /invalid/i.test(error.message)) {
+        // First-time admin: create the account, then sign in.
+        const { error: signUpErr } = await supabase.auth.signUp({
+          email: ADMIN_EMAIL,
+          password: ADMIN_PASSWORD,
+          options: { data: { full_name: "Administrator" } },
+        });
+        if (signUpErr && !/registered/i.test(signUpErr.message)) {
+          toast.error(signUpErr.message);
+          return;
+        }
+        ({ error } = await supabase.auth.signInWithPassword({
+          email: ADMIN_EMAIL,
+          password: ADMIN_PASSWORD,
+        }));
       }
-      ({ error } = await supabase.auth.signInWithPassword({
-        email: ADMIN_EMAIL,
-        password: ADMIN_PASSWORD,
-      }));
+      if (error) {
+        toast.error(error.message);
+        return;
+      }
+      if (isAdmin) {
+        localStorage.setItem("bloodmap_admin", "1");
+        toast.success("Welcome, Administrator");
+        navigate("/admin");
+        return;
+      }
+      toast.success("Welcome back!");
+      navigate("/home");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Login failed. Please try again.");
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
-    if (error) return toast.error(error.message);
-    if (isAdmin) {
-      localStorage.setItem("bloodmap_admin", "1");
-      toast.success("Welcome, Administrator");
-      navigate("/admin");
-      return;
-    }
-    toast.success("Welcome back!");
-    navigate("/home");
   }
 
   // Step 1: Send OTP via Email / SMTP
@@ -165,24 +200,36 @@ function LoginForm() {
     const cleanEmail = forgotEmail.trim();
     if (!cleanEmail) return toast.error("Please enter a valid email address.");
     setForgotLoading(true);
-
-    let { error } = await supabase.auth.resetPasswordForEmail(cleanEmail);
-    if (error) {
-      const retry = await supabase.auth.signInWithOtp({ email: cleanEmail });
-      if (!retry.error) error = null;
-      else error = retry.error;
-    }
-
-    setForgotLoading(false);
-    if (error) {
-      if (/rate limit/i.test(error.message)) {
-        return toast.error("Email rate limit exceeded. Please wait a few minutes or configure Custom SMTP in Supabase.");
+    try {
+      let { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: getAuthRedirectUrl("/reset-password"),
+      });
+      if (error) {
+        const retry = await supabase.auth.signInWithOtp({ email: cleanEmail });
+        if (!retry.error) error = null;
+        else error = retry.error;
       }
-      return toast.error(error.message);
-    }
 
-    toast.success("6-digit OTP sent! Please check your inbox and Spam folder.", { duration: 6000 });
-    setForgotStep("otp");
+      if (error) {
+        if (/rate limit/i.test(error.message)) {
+          toast.error(
+            "Email rate limit exceeded. Please wait a few minutes or configure Custom SMTP in Supabase.",
+          );
+          return;
+        }
+        toast.error(error.message);
+        return;
+      }
+
+      toast.success("6-digit OTP sent! Please check your inbox and Spam folder.", {
+        duration: 6000,
+      });
+      setForgotStep("otp");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to send OTP email.");
+    } finally {
+      setForgotLoading(false);
+    }
   }
 
   // Step 2: Verify 6-digit OTP token
@@ -193,29 +240,36 @@ function LoginForm() {
       return toast.error("Please enter the complete 6-digit OTP code.");
     }
     setForgotLoading(true);
-
-    // Try recovery type first
-    let { error } = await supabase.auth.verifyOtp({
-      email: forgotEmail.trim(),
-      token: cleanToken,
-      type: "recovery",
-    });
-
-    // If recovery type fails, try email type
-    if (error) {
-      const retry = await supabase.auth.verifyOtp({
+    try {
+      // Try recovery type first
+      let { error } = await supabase.auth.verifyOtp({
         email: forgotEmail.trim(),
         token: cleanToken,
-        type: "email",
+        type: "recovery",
       });
-      if (!retry.error) error = null;
+
+      // If recovery type fails, try email type
+      if (error) {
+        const retry = await supabase.auth.verifyOtp({
+          email: forgotEmail.trim(),
+          token: cleanToken,
+          type: "email",
+        });
+        if (!retry.error) error = null;
+      }
+
+      if (error) {
+        toast.error(error.message || "Invalid or expired OTP code.");
+        return;
+      }
+
+      toast.success("OTP verified successfully!");
+      setForgotStep("password");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to verify OTP code.");
+    } finally {
+      setForgotLoading(false);
     }
-
-    setForgotLoading(false);
-    if (error) return toast.error(error.message || "Invalid or expired OTP code.");
-
-    toast.success("OTP verified successfully!");
-    setForgotStep("password");
   }
 
   // Step 3: Reset to New Password
@@ -229,14 +283,21 @@ function LoginForm() {
     }
 
     setForgotLoading(true);
-    const { error } = await supabase.auth.updateUser({ password: newPassword });
-    setForgotLoading(false);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        toast.error(error.message);
+        return;
+      }
 
-    if (error) return toast.error(error.message);
-
-    toast.success("Password updated successfully! You are now logged in.");
-    resetForgotState();
-    navigate("/home");
+      toast.success("Password updated successfully! You are now logged in.");
+      resetForgotState();
+      navigate("/home");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to update password.");
+    } finally {
+      setForgotLoading(false);
+    }
   }
 
   return (
@@ -332,11 +393,14 @@ function LoginForm() {
                 <div>
                   <h3 className="text-lg font-semibold">Enter Verification Code</h3>
                   <p className="text-sm text-muted-foreground mt-1">
-                    We sent a 6-digit OTP to <span className="font-medium text-foreground">{forgotEmail}</span>.
+                    We sent a 6-digit OTP to{" "}
+                    <span className="font-medium text-foreground">{forgotEmail}</span>.
                   </p>
                 </div>
                 <div className="space-y-3 flex flex-col items-center">
-                  <Label htmlFor="fp-otp" className="w-full text-left">6-Digit OTP Code</Label>
+                  <Label htmlFor="fp-otp" className="w-full text-left">
+                    6-Digit OTP Code
+                  </Label>
                   <InputOTP
                     id="fp-otp"
                     maxLength={6}
@@ -345,15 +409,33 @@ function LoginForm() {
                     containerClassName="justify-center py-2"
                   >
                     <InputOTPGroup>
-                      <InputOTPSlot index={0} className="w-10 h-12 text-lg font-bold text-primary" />
-                      <InputOTPSlot index={1} className="w-10 h-12 text-lg font-bold text-primary" />
-                      <InputOTPSlot index={2} className="w-10 h-12 text-lg font-bold text-primary" />
+                      <InputOTPSlot
+                        index={0}
+                        className="w-10 h-12 text-lg font-bold text-primary"
+                      />
+                      <InputOTPSlot
+                        index={1}
+                        className="w-10 h-12 text-lg font-bold text-primary"
+                      />
+                      <InputOTPSlot
+                        index={2}
+                        className="w-10 h-12 text-lg font-bold text-primary"
+                      />
                     </InputOTPGroup>
                     <InputOTPSeparator />
                     <InputOTPGroup>
-                      <InputOTPSlot index={3} className="w-10 h-12 text-lg font-bold text-primary" />
-                      <InputOTPSlot index={4} className="w-10 h-12 text-lg font-bold text-primary" />
-                      <InputOTPSlot index={5} className="w-10 h-12 text-lg font-bold text-primary" />
+                      <InputOTPSlot
+                        index={3}
+                        className="w-10 h-12 text-lg font-bold text-primary"
+                      />
+                      <InputOTPSlot
+                        index={4}
+                        className="w-10 h-12 text-lg font-bold text-primary"
+                      />
+                      <InputOTPSlot
+                        index={5}
+                        className="w-10 h-12 text-lg font-bold text-primary"
+                      />
                     </InputOTPGroup>
                   </InputOTP>
                 </div>
@@ -471,26 +553,43 @@ function RegisterForm({ onDone }: { onDone: () => void }) {
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
+    const fullName = form.fullName.trim();
+    const phone = form.phone.trim();
+    const email = form.email.trim();
+    const digits = phone.replace(/\D/g, "");
+
+    if (!fullName) return toast.error("Please enter your full name");
+    if (digits.length < 7) return toast.error("Please enter a valid phone number");
+    if (!email) return toast.error("Please enter a valid email address");
     if (form.password !== form.confirm) return toast.error("Passwords do not match");
     if (form.password.length < 6) return toast.error("Password must be at least 6 characters");
+
     setLoading(true);
-    const { error } = await supabase.auth.signUp({
-      email: form.email,
-      password: form.password,
-      options: {
-        emailRedirectTo: `${window.location.origin}/home`,
-        data: { full_name: form.fullName, phone: form.phone },
-      },
-    });
-    setLoading(false);
-    if (error) return toast.error(error.message);
-    toast.success("Account created! Welcome to BloodMap AI.");
-    // If email confirmation is off, user is already logged in.
-    const { data } = await supabase.auth.getSession();
-    if (data.session) navigate("/onboarding");
-    else {
-      toast.message("Check your email to confirm and then log in.");
-      onDone();
+    try {
+      const { error } = await supabase.auth.signUp({
+        email,
+        password: form.password,
+        options: {
+          emailRedirectTo: getAuthRedirectUrl("/home"),
+          data: { full_name: fullName, phone },
+        },
+      });
+      if (error) {
+        toast.error(error.message);
+        return;
+      }
+      toast.success("Account created! Welcome to BloodMap AI.");
+      // If email confirmation is off, user is already logged in.
+      const { data } = await supabase.auth.getSession();
+      if (data.session) navigate("/onboarding");
+      else {
+        toast.message("Check your email to confirm and then log in.");
+        onDone();
+      }
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Registration failed. Please try again.");
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -569,14 +668,14 @@ function GoogleAuthButton() {
       const { data, error } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: `${window.location.origin}/home`,
+          redirectTo: getAuthRedirectUrl("/home"),
         },
       });
       if (error) {
         if (/provider is not enabled/i.test(error.message)) {
           toast.error(
             "Google Login is disabled in Supabase. Please enable the Google provider in your Supabase Dashboard under Authentication -> Providers.",
-            { duration: 8000 }
+            { duration: 8000 },
           );
         } else {
           toast.error(error.message);
@@ -596,11 +695,12 @@ function GoogleAuthButton() {
 
   return (
     <div className="space-y-4 pt-2">
-      <div className="relative flex items-center justify-center">
-        <div className="border-t border-border w-full" />
-        <span className="bg-[var(--card)] px-3 text-xs text-muted-foreground font-medium uppercase absolute">
+      <div className="relative flex items-center gap-3">
+        <div className="border-t border-border flex-1" />
+        <span className="text-xs text-muted-foreground font-medium uppercase whitespace-nowrap">
           Or continue with
         </span>
+        <div className="border-t border-border flex-1" />
       </div>
       <Button
         type="button"
@@ -636,4 +736,3 @@ function GoogleAuthButton() {
     </div>
   );
 }
-

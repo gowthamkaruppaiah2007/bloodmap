@@ -69,22 +69,39 @@ export default function AdminDashboard() {
 
   useEffect(() => {
     document.title = "Admin Dashboard · BloodMap AI";
+    let cancelled = false;
     (async () => {
-      const { data } = await supabase.auth.getUser();
-      const email = data.user?.email?.toLowerCase();
-      if (email !== ADMIN_EMAIL) {
-        toast.error("Admin access required");
-        navigate("/auth");
-        return;
+      try {
+        const { data } = await supabase.auth.getUser();
+        if (cancelled) return;
+        const email = data.user?.email?.toLowerCase();
+        if (email !== ADMIN_EMAIL) {
+          toast.error("Admin access required");
+          navigate("/auth");
+          return;
+        }
+        setChecking(false);
+      } catch (err: unknown) {
+        if (!cancelled) {
+          toast.error(err instanceof Error ? err.message : "Failed to verify admin access.");
+          navigate("/auth");
+        }
       }
-      setChecking(false);
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [navigate]);
 
   async function signOut() {
-    await supabase.auth.signOut();
-    localStorage.removeItem("bloodmap_admin");
-    navigate("/auth");
+    try {
+      await supabase.auth.signOut();
+    } catch (err) {
+      console.warn("[Admin] Sign out error:", err);
+    } finally {
+      localStorage.removeItem("bloodmap_admin");
+      navigate("/auth");
+    }
   }
 
   if (checking) {
@@ -97,7 +114,7 @@ export default function AdminDashboard() {
 
   return (
     <div className="min-h-screen bg-[var(--gradient-soft)]">
-      <header className="sticky top-0 z-30 backdrop-blur bg-background/80 border-b">
+      <header className="sticky top-0 z-50 backdrop-blur bg-background/80 border-b">
         <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-6 h-6 text-primary" />
@@ -135,12 +152,33 @@ export default function AdminDashboard() {
 
 function OverviewTab() {
   const [stats, setStats] = useState<Awaited<ReturnType<typeof adminGetStats>> | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const loadStats = () => {
+    setError(null);
     adminGetStats()
       .then(setStats)
-      .catch((e) => toast.error(e.message));
+      .catch((e) => {
+        const msg = e instanceof Error ? e.message : "Failed to load admin statistics.";
+        setError(msg);
+        toast.error(msg);
+      });
+  };
+
+  useEffect(() => {
+    loadStats();
   }, []);
+
+  if (error && !stats) {
+    return (
+      <div className="glass-card rounded-xl p-10 text-center space-y-3">
+        <p className="text-sm text-destructive font-medium">{error}</p>
+        <Button variant="outline" size="sm" onClick={loadStats}>
+          Retry
+        </Button>
+      </div>
+    );
+  }
 
   if (!stats)
     return (
@@ -248,13 +286,19 @@ function toCsv(rows: Record<string, unknown>[]) {
   return [keys.join(","), ...rows.map((r) => keys.map((k) => esc(r[k])).join(","))].join("\n");
 }
 function downloadCsv(name: string, rows: Record<string, unknown>[]) {
-  const blob = new Blob([toCsv(rows)], { type: "text/csv" });
+  if (!rows.length) {
+    toast.message("No data to export.");
+    return;
+  }
+  const blob = new Blob([toCsv(rows)], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   a.download = `${name}.csv`;
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function UsersTab() {
@@ -280,8 +324,8 @@ function UsersTab() {
       users.filter(
         (u) =>
           !q ||
-          u.email.toLowerCase().includes(q.toLowerCase()) ||
-          u.full_name.toLowerCase().includes(q.toLowerCase()),
+          (u.email || "").toLowerCase().includes(q.toLowerCase()) ||
+          (u.full_name || "").toLowerCase().includes(q.toLowerCase()),
       ),
     [users, q],
   );
@@ -414,7 +458,7 @@ function DonorsTab() {
   const filtered = useMemo(
     () =>
       donors.filter((d) => {
-        if (q && !d.full_name.toLowerCase().includes(q.toLowerCase())) return false;
+        if (q && !(d.full_name || "").toLowerCase().includes(q.toLowerCase())) return false;
         if (group !== "all" && d.blood_group !== group) return false;
         if (avail === "yes" && !d.is_available) return false;
         if (avail === "no" && d.is_available) return false;
@@ -493,15 +537,18 @@ function DonorsTab() {
                       {d.avatar_url ? (
                         <img
                           src={d.avatar_url}
-                          alt={d.full_name}
+                          alt={d.full_name || "Donor"}
+                          onError={(e) => {
+                            e.currentTarget.style.display = "none";
+                          }}
                           className="w-8 h-8 rounded-full object-cover border border-primary/30 shrink-0"
                         />
                       ) : (
                         <div className="w-8 h-8 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-xs shrink-0">
-                          {d.full_name.slice(0, 2).toUpperCase()}
+                          {(d.full_name || "DR").slice(0, 2).toUpperCase()}
                         </div>
                       )}
-                      <span>{d.full_name}</span>
+                      <span>{d.full_name || "—"}</span>
                     </div>
                   </td>
                   <td className="p-2">
@@ -594,28 +641,33 @@ function MapTab() {
       .catch((e) => toast.error(e.message));
   }, []);
 
+  const validDonors = useMemo(
+    () => donors.filter((d) => Number.isFinite(d.latitude) && Number.isFinite(d.longitude)),
+    [donors],
+  );
+
   const bounds = useMemo(() => {
-    if (!donors.length) return "-180,-85,180,85";
-    const lats = donors.map((d) => d.latitude),
-      lngs = donors.map((d) => d.longitude);
+    if (!validDonors.length) return "-180,-85,180,85";
+    const lats = validDonors.map((d) => d.latitude),
+      lngs = validDonors.map((d) => d.longitude);
     return `${Math.min(...lngs) - 0.1},${Math.min(...lats) - 0.1},${Math.max(...lngs) + 0.1},${Math.max(...lats) + 0.1}`;
-  }, [donors]);
+  }, [validDonors]);
 
   return (
     <div className="glass-card rounded-xl p-4 space-y-3">
-      <h3 className="font-semibold">Donor Locations ({donors.length})</h3>
+      <h3 className="font-semibold">Donor Locations ({validDonors.length})</h3>
       <div className="rounded-lg overflow-hidden border" style={{ height: 500 }}>
         <iframe
           title="Donor map"
           className="w-full h-full"
-          src={`https://www.openstreetmap.org/export/embed.html?bbox=${bounds}&layer=mapnik${donors
+          src={`https://www.openstreetmap.org/export/embed.html?bbox=${encodeURIComponent(bounds)}&layer=mapnik${validDonors
             .slice(0, 1)
             .map((d) => `&marker=${d.latitude},${d.longitude}`)
             .join("")}`}
         />
       </div>
       <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-60 overflow-auto">
-        {donors.map((d) => (
+        {validDonors.map((d) => (
           <a
             key={d.id}
             target="_blank"

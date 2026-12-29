@@ -2,7 +2,6 @@ import { useState, useEffect } from "react";
 import { useParams, Link } from "react-router-dom";
 import {
   ArrowLeft,
-  Droplet,
   MapPin,
   Clock,
   CheckCircle2,
@@ -30,137 +29,204 @@ export default function RequestDetail() {
   const [donorProfile, setDonorProfile] = useState<Donor | null>(null);
   const [loading, setLoading] = useState(true);
   const [matchingLoading, setMatchingLoading] = useState(false);
+  const [matchError, setMatchError] = useState<string | null>(null);
+  const [statusUpdating, setStatusUpdating] = useState(false);
+  const [invitingId, setInvitingId] = useState<string | null>(null);
   const [invitedIds, setInvitedIds] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     document.title = "AI Donor Matches · BloodMap AI";
-    if (id) loadData(id);
+    if (!id) {
+      setLoading(false);
+      return;
+    }
+    loadData(id);
   }, [id]);
 
   async function loadData(requestId: string) {
     setLoading(true);
-    const { data: u } = await supabase.auth.getUser();
-    if (u.user) {
-      const { data: dData } = await supabase
-        .from("donors")
-        .select("*")
-        .eq("user_id", u.user.id)
-        .maybeSingle();
-      if (dData) setDonorProfile(dData as Donor);
-    }
-
-    // 1. Fetch request details
-    const { data: reqData, error } = await supabase
-      .from("blood_requests")
-      .select("*")
-      .eq("id", requestId)
-      .maybeSingle();
-
-    if (error || !reqData) {
-      // Try fallback fetch via open requests RPC
-      const { data: rpcData } = await supabase.rpc("get_open_blood_requests");
-      const found = (rpcData as Partial<BloodRequest>[] | null || []).find((r) => r.id === requestId);
-
-      if (!found) {
-        setLoading(false);
-        return toast.error("Request not found");
+    try {
+      const { data: u } = await supabase.auth.getUser();
+      if (u.user) {
+        const { data: dData } = await supabase
+          .from("donors")
+          .select("*")
+          .eq("user_id", u.user.id)
+          .maybeSingle();
+        if (dData) setDonorProfile(dData as Donor);
       }
 
-      const req: BloodRequest = {
-        id: found.id!,
-        user_id: found.user_id || "",
-        patient_name: found.patient_name || "Emergency Patient",
-        blood_group: found.blood_group || "O+",
-        units_needed: found.units_needed || 1,
-        urgency: (found.urgency as any) || "normal",
-        status: (found.status as any) || "open",
-        latitude: found.latitude || 0,
-        longitude: found.longitude || 0,
-        needed_by: found.needed_by || null,
-        reason: found.reason || null,
-        notes: found.notes || null,
-        created_at: found.created_at || new Date().toISOString(),
-      };
-      setRequest(req);
-      runMatching(req);
-    } else {
-      const req = reqData as BloodRequest;
-      setRequest(req);
-      runMatching(req);
-    }
+      // 1. Fetch request details
+      const { data: reqData, error } = await supabase
+        .from("blood_requests")
+        .select("*")
+        .eq("id", requestId)
+        .maybeSingle();
 
-    // 2. Fetch past invites/responses for this request
-    const { data: respData } = await supabase
-      .from("request_responses")
-      .select("donor_id")
-      .eq("request_id", requestId);
+      let activeReq: BloodRequest | null = null;
 
-    if (respData) {
-      setInvitedIds(new Set(respData.map((r) => r.donor_id)));
+      if (error || !reqData) {
+        // Try fallback fetch via open requests RPC
+        const { data: rpcData } = await supabase.rpc("get_open_blood_requests");
+        const found = ((rpcData as Partial<BloodRequest>[] | null) || []).find(
+          (r) => r.id === requestId,
+        );
+
+        if (!found) {
+          toast.error("Request not found");
+          setRequest(null);
+          return;
+        }
+
+        activeReq = {
+          id: found.id!,
+          user_id: found.user_id || "",
+          patient_name: found.patient_name || "Emergency Patient",
+          blood_group: found.blood_group || "O+",
+          units_needed: found.units_needed || 1,
+          urgency: (found.urgency as BloodRequest["urgency"]) || "normal",
+          status: (found.status as BloodRequest["status"]) || "open",
+          latitude: Number.isFinite(found.latitude) ? (found.latitude as number) : 0,
+          longitude: Number.isFinite(found.longitude) ? (found.longitude as number) : 0,
+          needed_by: found.needed_by || null,
+          reason: found.reason || null,
+          notes: found.notes || null,
+          created_at: found.created_at || new Date().toISOString(),
+        };
+      } else {
+        activeReq = reqData as BloodRequest;
+      }
+
+      setRequest(activeReq);
+
+      // 2. Fetch past invites/responses for this request
+      try {
+        const { data: respData } = await supabase
+          .from("request_responses")
+          .select("donor_id")
+          .eq("request_id", requestId);
+
+        if (respData) {
+          setInvitedIds(new Set(respData.map((r) => r.donor_id)));
+        }
+      } catch {
+        // ignore if responses are restricted by RLS
+      }
+
+      setLoading(false);
+      await runMatching(activeReq);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to load blood request.");
+    } finally {
+      setLoading(false);
     }
   }
 
   async function runMatching(req: BloodRequest) {
-    setLoading(false);
     setMatchingLoading(true);
-    const donors = await matchDonorsForRequest({
-      requestId: req.id,
-      bloodGroup: req.blood_group,
-      latitude: req.latitude,
-      longitude: req.longitude,
-    });
-    setRankedDonors(donors);
-    setMatchingLoading(false);
+    setMatchError(null);
+    try {
+      const donors = await matchDonorsForRequest({
+        requestId: req.id,
+        bloodGroup: req.blood_group,
+        latitude: req.latitude,
+        longitude: req.longitude,
+      });
+      setRankedDonors(donors);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to rank compatible donors.";
+      setMatchError(msg);
+      toast.error(msg);
+    } finally {
+      setMatchingLoading(false);
+    }
   }
 
   async function updateStatus(newStatus: "matched" | "fulfilled" | "cancelled") {
-    if (!request) return;
-    const { error } = await supabase
-      .from("blood_requests")
-      .update({ status: newStatus })
-      .eq("id", request.id);
+    if (!request || statusUpdating) return;
+    setStatusUpdating(true);
+    try {
+      const { error } = await supabase
+        .from("blood_requests")
+        .update({ status: newStatus })
+        .eq("id", request.id);
 
-    if (error) return toast.error(error.message);
-    toast.success(`Request marked as ${newStatus}`);
-    setRequest((prev) => (prev ? { ...prev, status: newStatus } : null));
+      if (error) {
+        toast.error(error.message);
+        return;
+      }
+      toast.success(`Request marked as ${newStatus}`);
+      setRequest((prev) => (prev ? { ...prev, status: newStatus } : null));
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to update request status.");
+    } finally {
+      setStatusUpdating(false);
+    }
   }
 
   async function handleInviteDonor(donor: ScoredDonor) {
-    if (!request) return;
-
-    const { error } = await supabase.from("request_responses").insert({
-      request_id: request.id,
-      request_user_id: request.user_id,
-      donor_id: donor.id,
-      donor_user_id: donor.user_id,
-      status: "invited",
-      responded_at: new Date().toISOString(),
-    });
-
-    if (error && !error.message.includes("duplicate")) {
-      console.error("Error logging request response:", error);
+    if (!request || invitingId) return;
+    const msg = `Hello ${donor.full_name || "Donor"},\n\nI urgently need ${request.blood_group} blood (${request.units_needed} units) for ${request.patient_name || "a patient"}.\nLocation: https://www.google.com/maps?q=${request.latitude},${request.longitude}\n\nCan you please confirm if you are available to donate?`;
+    const waUrl = buildWhatsAppUrl(donor.whatsapp_number, msg);
+    if (waUrl === "#") {
+      toast.error("This donor does not have a valid WhatsApp number.");
+      return;
     }
 
-    setInvitedIds((prev) => new Set(prev).add(donor.id));
-    toast.success(`Invite sent to ${donor.full_name}!`);
+    setInvitingId(donor.id);
+    try {
+      const { error } = await supabase.from("request_responses").insert({
+        request_id: request.id,
+        request_user_id: request.user_id,
+        donor_id: donor.id,
+        donor_user_id: donor.user_id,
+        status: "invited",
+        responded_at: new Date().toISOString(),
+      });
 
-    // Open WhatsApp with pre-filled message
-    const msg = `Hello ${donor.full_name},\n\nI urgently need ${request.blood_group} blood (${request.units_needed} units) for ${request.patient_name || "a patient"}.\nLocation: https://www.google.com/maps?q=${request.latitude},${request.longitude}\n\nCan you please confirm if you are available to donate?`;
-    window.open(buildWhatsAppUrl(donor.whatsapp_number, msg), "_blank");
+      if (error && !/duplicate/i.test(error.message)) {
+        console.warn("Error logging request response:", error.message);
+      }
+
+      setInvitedIds((prev) => new Set(prev).add(donor.id));
+      toast.success(`Opening WhatsApp to invite ${donor.full_name || "donor"}!`);
+
+      // Open WhatsApp with pre-filled message safely
+      window.open(waUrl, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      console.error("Invite error:", err);
+      toast.error("Could not log invite, opening WhatsApp anyway.");
+      window.open(waUrl, "_blank", "noopener,noreferrer");
+    } finally {
+      setInvitingId(null);
+    }
   }
 
   if (loading) {
     return (
-      <div className="min-h-screen grid place-items-center bg-[var(--gradient-soft)]">
-        <Loader2 className="w-8 h-8 animate-spin text-primary" />
+      <div className="min-h-screen flex flex-col bg-[var(--gradient-soft)]">
+        <Navbar />
+        <div className="flex-1 grid place-items-center">
+          <Loader2 className="w-8 h-8 animate-spin text-primary" />
+        </div>
       </div>
     );
   }
 
   if (!request) {
     return (
-      <div className="min-h-screen grid place-items-center bg-[var(--gradient-soft)] text-muted-foreground">
-        Blood request not found.
+      <div className="min-h-screen flex flex-col bg-[var(--gradient-soft)]">
+        <Navbar />
+        <div className="flex-1 grid place-items-center p-6">
+          <div className="glass-card rounded-2xl p-8 text-center space-y-4 max-w-sm w-full">
+            <p className="text-muted-foreground font-medium">Blood request not found.</p>
+            <Button asChild variant="outline">
+              <Link to="/requests">
+                <ArrowLeft className="w-4 h-4 mr-1" /> Back to requests
+              </Link>
+            </Button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -171,6 +237,11 @@ export default function RequestDetail() {
     isBloodCompatible(donorProfile.blood_group, request.blood_group);
 
   const donateMsg = `Hello,\n\nI saw your blood request on BloodMap AI for ${request.blood_group} blood (${request.units_needed} units).\nI am a compatible registered donor (${donorProfile?.blood_group}) and ready to donate!\n\nPlease contact me to coordinate.`;
+  const offerUrl = donorProfile ? buildWhatsAppUrl(donorProfile.whatsapp_number, donateMsg) : "#";
+  const hasCoords = Number.isFinite(request.latitude) && Number.isFinite(request.longitude);
+  const neededByDate = request.needed_by ? new Date(request.needed_by) : null;
+  const neededByLabel =
+    neededByDate && !Number.isNaN(neededByDate.getTime()) ? neededByDate.toLocaleString() : "ASAP";
 
   return (
     <div className="min-h-screen bg-[var(--gradient-soft)] flex flex-col">
@@ -199,22 +270,21 @@ export default function RequestDetail() {
                   You are a Compatible Donor Match!
                 </h3>
                 <p className="text-xs text-muted-foreground">
-                  Your blood group ({donorProfile.blood_group}) can be donated for this request ({request.blood_group}).
+                  Your blood group ({donorProfile.blood_group}) can be donated for this request (
+                  {request.blood_group}).
                 </p>
               </div>
             </div>
-            <Button
-              asChild
-              className="bg-emerald-600 hover:bg-emerald-700 text-white shadow-glow shrink-0 w-full sm:w-auto font-bold"
-            >
-              <a
-                href={buildWhatsAppUrl(donorProfile.whatsapp_number, donateMsg)}
-                target="_blank"
-                rel="noreferrer"
+            {offerUrl !== "#" && (
+              <Button
+                asChild
+                className="bg-emerald-600 hover:bg-emerald-700 text-white shadow-glow shrink-0 w-full sm:w-auto font-bold"
               >
-                <MessageCircle className="w-4 h-4 mr-2" /> Offer Donation Now
-              </a>
-            </Button>
+                <a href={offerUrl} target="_blank" rel="noreferrer">
+                  <MessageCircle className="w-4 h-4 mr-2" /> Offer Donation Now
+                </a>
+              </Button>
+            )}
           </div>
         )}
 
@@ -247,17 +317,28 @@ export default function RequestDetail() {
             {/* Action buttons */}
             <div className="flex flex-wrap items-center gap-2">
               {request.status === "open" && (
-                <Button onClick={() => updateStatus("matched")} variant="outline" size="sm">
+                <Button
+                  disabled={statusUpdating}
+                  onClick={() => updateStatus("matched")}
+                  variant="outline"
+                  size="sm"
+                >
                   <CheckCircle2 className="w-4 h-4 mr-1 text-blue-600" /> Mark Matched
                 </Button>
               )}
               {request.status !== "fulfilled" && (
-                <Button onClick={() => updateStatus("fulfilled")} className="shadow-glow" size="sm">
+                <Button
+                  disabled={statusUpdating}
+                  onClick={() => updateStatus("fulfilled")}
+                  className="shadow-glow"
+                  size="sm"
+                >
                   <ShieldCheck className="w-4 h-4 mr-1" /> Mark Fulfilled
                 </Button>
               )}
               {request.status !== "cancelled" && (
                 <Button
+                  disabled={statusUpdating}
                   onClick={() => updateStatus("cancelled")}
                   variant="ghost"
                   size="sm"
@@ -274,7 +355,9 @@ export default function RequestDetail() {
               <div className="text-xs text-muted-foreground uppercase font-semibold">Location</div>
               <div className="font-medium mt-1 flex items-center gap-1">
                 <MapPin className="w-4 h-4 text-primary shrink-0" />
-                {request.latitude.toFixed(4)}, {request.longitude.toFixed(4)}
+                {hasCoords
+                  ? `${request.latitude.toFixed(4)}, ${request.longitude.toFixed(4)}`
+                  : "Unavailable"}
               </div>
             </div>
 
@@ -282,7 +365,7 @@ export default function RequestDetail() {
               <div className="text-xs text-muted-foreground uppercase font-semibold">Needed By</div>
               <div className="font-medium mt-1 flex items-center gap-1">
                 <Clock className="w-4 h-4 text-primary shrink-0" />
-                {request.needed_by ? new Date(request.needed_by).toLocaleString() : "ASAP"}
+                {neededByLabel}
               </div>
             </div>
 
@@ -317,7 +400,17 @@ export default function RequestDetail() {
           {matchingLoading ? (
             <div className="glass-card rounded-2xl p-12 text-center text-muted-foreground flex flex-col items-center justify-center space-y-3">
               <Loader2 className="w-8 h-8 animate-spin text-primary" />
-              <p className="text-sm">Analyzing compatibility matrix, distance decay, and response probabilities…</p>
+              <p className="text-sm">
+                Analyzing compatibility matrix, distance decay, and response probabilities…
+              </p>
+            </div>
+          ) : matchError ? (
+            <div className="glass-card rounded-2xl p-10 text-center text-muted-foreground space-y-3">
+              <AlertCircle className="w-8 h-8 text-destructive mx-auto" />
+              <p className="text-sm">{matchError}</p>
+              <Button variant="outline" size="sm" onClick={() => runMatching(request)}>
+                Retry Matching
+              </Button>
             </div>
           ) : rankedDonors.length === 0 ? (
             <div className="glass-card rounded-2xl p-10 text-center text-muted-foreground space-y-2">
@@ -332,6 +425,7 @@ export default function RequestDetail() {
                   donor={donor}
                   rank={idx + 1}
                   isInvited={invitedIds.has(donor.id)}
+                  inviting={invitingId === donor.id}
                   onInvite={() => handleInviteDonor(donor)}
                 />
               ))}
@@ -347,15 +441,32 @@ function DonorMatchCard({
   donor,
   rank,
   isInvited,
+  inviting,
   onInvite,
 }: {
   donor: ScoredDonor;
   rank: number;
   isInvited: boolean;
+  inviting: boolean;
   onInvite: () => void;
 }) {
+  const [imgBroken, setImgBroken] = useState(false);
+  const safeName = donor.full_name || "Donor";
+  const initials =
+    safeName
+      .split(" ")
+      .filter(Boolean)
+      .map((n) => n[0])
+      .join("")
+      .toUpperCase()
+      .slice(0, 2) || "DR";
+
   return (
-    <div className="glass-card rounded-2xl p-5 hover:shadow-glow transition-all flex flex-col justify-between space-y-4 relative overflow-hidden border border-white/20">
+    <div
+      className={`glass-card rounded-2xl p-5 hover:shadow-glow transition-all flex flex-col justify-between space-y-4 relative overflow-hidden border border-white/20 ${
+        rank <= 3 ? "pt-9" : ""
+      }`}
+    >
       {rank <= 3 && (
         <div className="absolute top-0 right-0 bg-primary text-primary-foreground text-[10px] uppercase tracking-wider font-extrabold px-3 py-1 rounded-bl-xl shadow-glow">
           Top #{rank} Match
@@ -364,27 +475,23 @@ function DonorMatchCard({
 
       <div>
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
-            {donor.avatar_url ? (
+          <div className="flex items-center gap-3 min-w-0">
+            {donor.avatar_url && !imgBroken ? (
               <img
                 src={donor.avatar_url}
-                alt={donor.full_name}
+                alt={safeName}
+                onError={() => setImgBroken(true)}
                 className="w-12 h-12 rounded-2xl object-cover border-2 border-primary/30 shadow-md shrink-0"
               />
             ) : (
               <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-primary/15 to-rose-500/20 border border-primary/20 flex items-center justify-center font-extrabold text-primary text-sm shrink-0">
-                {donor.full_name
-                  .split(" ")
-                  .map((n) => n[0])
-                  .join("")
-                  .toUpperCase()
-                  .slice(0, 2)}
+                {initials}
               </div>
             )}
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-lg sm:text-xl font-bold">{donor.full_name}</span>
-                <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold text-xs">
+                <span className="text-lg sm:text-xl font-bold break-words">{safeName}</span>
+                <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold text-xs shrink-0">
                   {donor.blood_group}
                 </span>
               </div>
@@ -396,7 +503,7 @@ function DonorMatchCard({
 
           <div className="text-right shrink-0">
             <div className="text-xl sm:text-2xl font-extrabold text-primary font-mono">
-              {donor.matchScore}%
+              {Number.isFinite(donor.matchScore) ? donor.matchScore : 0}%
             </div>
             <div className="text-[10px] uppercase text-muted-foreground tracking-wider font-semibold">
               Match Score
@@ -406,7 +513,7 @@ function DonorMatchCard({
 
         {/* AI Reasons */}
         <div className="mt-4 flex flex-wrap gap-1.5">
-          {donor.reasons.map((r, i) => (
+          {(donor.reasons || []).map((r, i) => (
             <span
               key={i}
               className="px-2.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 text-xs font-medium border border-emerald-500/20"
@@ -427,11 +534,16 @@ function DonorMatchCard({
       <div className="pt-3 border-t flex gap-2">
         <Button
           onClick={onInvite}
+          disabled={inviting}
           variant={isInvited ? "outline" : "default"}
           className={`w-full ${!isInvited ? "shadow-glow" : ""}`}
           size="sm"
         >
-          <MessageCircle className="w-4 h-4 mr-2" />
+          {inviting ? (
+            <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+          ) : (
+            <MessageCircle className="w-4 h-4 mr-2" />
+          )}
           {isInvited ? "Re-invite on WhatsApp" : "Invite via WhatsApp"}
         </Button>
       </div>

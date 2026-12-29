@@ -1,6 +1,6 @@
 import { useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
-import { Droplet, MapPin, Loader2, Check } from "lucide-react";
+import { MapPin, Loader2, Check } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
+import { getCurrentCoordinates, triggerHaptic } from "@/lib/device";
 import Navbar from "@/components/Navbar";
 
 const GROUPS = ["A+", "A-", "B+", "B-", "O+", "O-", "AB+", "AB-"] as const;
@@ -33,11 +34,47 @@ export default function DonorSetup() {
   const [address, setAddress] = useState("");
   const [emergency, setEmergency] = useState("");
   const [saving, setSaving] = useState(false);
+  const [showManualCoords, setShowManualCoords] = useState(false);
+  const [manualLat, setManualLat] = useState("");
+  const [manualLng, setManualLng] = useState("");
 
   const allDaysSelected = days.length === DAYS.length;
 
   useEffect(() => {
     document.title = "Register as donor · BloodMap AI";
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data: u } = await supabase.auth.getUser();
+        if (!u.user || cancelled) return;
+        const [{ data: existing }, { data: prof }] = await Promise.all([
+          supabase.from("donors").select("*").eq("user_id", u.user.id).maybeSingle(),
+          supabase.from("profiles").select("phone, address").eq("id", u.user.id).maybeSingle(),
+        ]);
+        if (cancelled) return;
+        if (existing) {
+          setBloodGroup(existing.blood_group || "");
+          setWhatsapp(existing.whatsapp_number || "");
+          if (Number.isFinite(existing.latitude) && Number.isFinite(existing.longitude)) {
+            setCoords({ lat: existing.latitude, lng: existing.longitude });
+          }
+          setDays(existing.available_days || []);
+          setStartTime(existing.start_time || "09:00");
+          setEndTime(existing.end_time || "18:00");
+          setAvailable(existing.is_available);
+          setAddress(existing.address || prof?.address || "");
+          setEmergency(existing.emergency_contact || "");
+        } else if (prof) {
+          if (prof.phone) setWhatsapp(prof.phone);
+          if (prof.address) setAddress(prof.address);
+        }
+      } catch (err) {
+        console.warn("[DonorSetup] Could not prefill donor form:", err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   function toggleDay(d: string) {
@@ -52,103 +89,141 @@ export default function DonorSetup() {
     }
   }
 
-  function fetchLocation() {
-    if (!("geolocation" in navigator)) return toast.error("Geolocation not supported");
+  async function fetchLocation() {
+    triggerHaptic();
     setLocLoading(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const lat = pos.coords.latitude;
-        const lng = pos.coords.longitude;
-        setCoords({ lat, lng });
-        setLocLoading(false);
-        toast.success("Location captured");
+    try {
+      const pos = await getCurrentCoordinates();
+      const lat = pos.lat;
+      const lng = pos.lng;
+      setCoords({ lat, lng });
+      setManualLat(lat.toFixed(5));
+      setManualLng(lng.toFixed(5));
+      setShowManualCoords(false);
+      toast.success("Location captured");
 
-        // Reverse lookup address
-        try {
-          const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`);
+      // Reverse lookup address with timeout
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 6000);
+      try {
+        const res = await fetch(
+          `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`,
+          { signal: controller.signal },
+        );
+        if (res.ok) {
           const data = await res.json();
           if (data?.display_name && !address) {
             setAddress(data.display_name);
           }
-        } catch {
-          // ignore error
         }
-      },
-      (err) => {
-        setLocLoading(false);
-        toast.error(err.message || "Location denied");
-      },
-      { enableHighAccuracy: true, timeout: 10000 },
-    );
+      } catch {
+        // ignore reverse-geocoding error
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    } catch (err: unknown) {
+      toast.error((err as Error)?.message || "Location denied");
+      setShowManualCoords(true);
+    } finally {
+      setLocLoading(false);
+    }
+  }
+
+  function applyManualCoords() {
+    const lat = parseFloat(manualLat);
+    const lng = parseFloat(manualLng);
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+      return toast.error("Enter a valid latitude between -90 and 90.");
+    }
+    if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+      return toast.error("Enter a valid longitude between -180 and 180.");
+    }
+    setCoords({ lat, lng });
+    toast.success("Coordinates saved.");
   }
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
+    const cleanWa = whatsapp.trim();
+    const waDigits = cleanWa.replace(/\D/g, "");
     if (!bloodGroup) return toast.error("Pick a blood group");
-    if (!coords) return toast.error("Share your live location first");
+    if (waDigits.length < 7) return toast.error("Enter a valid WhatsApp phone number");
+    if (!coords) return toast.error("Share your live location first (or enter coordinates)");
     if (days.length === 0) return toast.error("Pick at least one available day");
+    if (!startTime || !endTime) return toast.error("Set your available hours");
+
     setSaving(true);
-    const { data: u } = await supabase.auth.getUser();
-    if (!u.user) {
+    try {
+      const { data: u } = await supabase.auth.getUser();
+      if (!u.user) {
+        toast.error("User session not found. Please sign in again.");
+        navigate("/auth");
+        return;
+      }
+      const { data: profile } = await supabase
+        .from("profiles")
+        .select("full_name, phone, address")
+        .eq("id", u.user.id)
+        .maybeSingle();
+
+      const fullName =
+        profile?.full_name?.trim() ||
+        (u.user.user_metadata?.full_name as string) ||
+        (u.user.user_metadata?.name as string) ||
+        u.user.email?.split("@")[0] ||
+        "Donor";
+
+      const userPhone = cleanWa || profile?.phone || (u.user.user_metadata?.phone as string) || "";
+
+      // 1. Guarantee profile row exists with user_type set to 'donor' via UPSERT
+      const { error: profileErr } = await supabase.from("profiles").upsert(
+        {
+          id: u.user.id,
+          full_name: fullName,
+          phone: userPhone,
+          email: u.user.email ?? "",
+          user_type: "donor",
+          address: address.trim() || profile?.address || null,
+        },
+        { onConflict: "id" },
+      );
+
+      if (profileErr) {
+        toast.error(profileErr.message);
+        return;
+      }
+
+      // 2. Upsert donor record
+      const { error: donorErr } = await supabase.from("donors").upsert(
+        {
+          user_id: u.user.id,
+          full_name: fullName,
+          blood_group: bloodGroup,
+          whatsapp_number: cleanWa,
+          latitude: coords.lat,
+          longitude: coords.lng,
+          address: address.trim() || null,
+          available_days: days,
+          start_time: startTime,
+          end_time: endTime,
+          is_available: available,
+          emergency_contact: emergency.trim() || null,
+        },
+        { onConflict: "user_id" },
+      );
+
+      if (donorErr) {
+        toast.error(donorErr.message);
+        return;
+      }
+
+      toast.success("You're now a registered donor!");
+      navigate("/home");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to save donor registration.");
+    } finally {
       setSaving(false);
-      return toast.error("User session not found");
     }
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("full_name, phone, address")
-      .eq("id", u.user.id)
-      .maybeSingle();
-
-    const fullName =
-      profile?.full_name?.trim() ||
-      (u.user.user_metadata?.full_name as string) ||
-      (u.user.user_metadata?.name as string) ||
-      u.user.email?.split("@")[0] ||
-      "Donor";
-
-    const userPhone = whatsapp.trim() || profile?.phone || (u.user.user_metadata?.phone as string) || "";
-
-    // 1. Guarantee profile row exists with user_type set to 'donor' via UPSERT
-    const { error: profileErr } = await supabase.from("profiles").upsert(
-      {
-        id: u.user.id,
-        full_name: fullName,
-        phone: userPhone,
-        email: u.user.email ?? "",
-        user_type: "donor",
-        address: address.trim() || profile?.address || null,
-      },
-      { onConflict: "id" }
-    );
-
-    if (profileErr) {
-      setSaving(false);
-      return toast.error(profileErr.message);
-    }
-
-    // 2. Upsert donor record
-    const { error: donorErr } = await supabase.from("donors").upsert(
-      {
-        user_id: u.user.id,
-        full_name: fullName,
-        blood_group: bloodGroup,
-        whatsapp_number: whatsapp.trim(),
-        latitude: coords.lat,
-        longitude: coords.lng,
-        address: address.trim() || null,
-        available_days: days,
-        start_time: startTime,
-        end_time: endTime,
-        is_available: available,
-        emergency_contact: emergency || null,
-      },
-      { onConflict: "user_id" },
-    );
-
-    setSaving(false);
-    if (donorErr) return toast.error(donorErr.message);
-    toast.success("You're now a registered donor!");
-    navigate("/home");
   }
 
   return (
@@ -157,7 +232,9 @@ export default function DonorSetup() {
 
       <main className="max-w-2xl mx-auto px-4 py-8 flex-1 w-full">
         <h1 className="text-2xl sm:text-4xl font-bold">Donor registration</h1>
-        <p className="text-muted-foreground text-sm mt-1">Tell us how and when people can reach you.</p>
+        <p className="text-muted-foreground text-sm mt-1">
+          Tell us how and when people can reach you.
+        </p>
 
         <form onSubmit={onSubmit} className="glass-card rounded-2xl p-6 md:p-8 mt-6 space-y-6">
           <div className="grid md:grid-cols-2 gap-4">
@@ -203,8 +280,9 @@ export default function DonorSetup() {
             <Label>Live location</Label>
             <button
               type="button"
+              disabled={locLoading}
               onClick={fetchLocation}
-              className="w-full rounded-xl border border-dashed border-primary/30 bg-primary/5 p-4 flex items-center gap-3 hover:bg-primary/10 transition text-left"
+              className="w-full rounded-xl border border-dashed border-primary/30 bg-primary/5 p-4 flex items-center gap-3 hover:bg-primary/10 transition text-left disabled:opacity-60"
             >
               <div className="w-10 h-10 rounded-full bg-primary text-primary-foreground flex items-center justify-center shrink-0">
                 {locLoading ? (
@@ -226,6 +304,36 @@ export default function DonorSetup() {
                 </div>
               </div>
             </button>
+            <button
+              type="button"
+              onClick={() => setShowManualCoords((v) => !v)}
+              className="text-xs text-primary hover:underline font-medium"
+            >
+              {showManualCoords
+                ? "Hide manual coordinates"
+                : "GPS unavailable? Enter coordinates manually"}
+            </button>
+            {showManualCoords && (
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 pt-1">
+                <Input
+                  type="number"
+                  step="any"
+                  placeholder="Latitude (e.g. 13.0827)"
+                  value={manualLat}
+                  onChange={(e) => setManualLat(e.target.value)}
+                />
+                <Input
+                  type="number"
+                  step="any"
+                  placeholder="Longitude (e.g. 80.2707)"
+                  value={manualLng}
+                  onChange={(e) => setManualLng(e.target.value)}
+                />
+                <Button type="button" variant="outline" onClick={applyManualCoords}>
+                  Set
+                </Button>
+              </div>
+            )}
           </div>
 
           <div className="space-y-2">

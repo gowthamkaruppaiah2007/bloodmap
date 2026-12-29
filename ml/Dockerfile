@@ -23,6 +23,12 @@ ENV PYTHONPATH=/app \
     MODEL_DIR=/app/models_data \
     PORT=8000
 
+# Install runtime dependencies: curl for healthchecks, libgomp1 for XGBoost OpenMP support
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=builder /install /usr/local
 COPY . .
 

@@ -33,6 +33,9 @@ export interface DemandForecastResult {
   forecast: ForecastPoint[];
   totalProjected: number;
   peakDay: string;
+  actualRequestsCount: number;
+  actualUnitsCount: number;
+  topRequestedBloodGroup: string;
 }
 
 // Check if donor blood group can be given to recipient blood group
@@ -114,19 +117,29 @@ export async function matchDonorsForRequest(params: {
   latitude: number;
   longitude: number;
 }): Promise<ScoredDonor[]> {
-  const mlApiUrl = import.meta.env.VITE_ML_API_URL;
+  const mlApiUrl = (import.meta.env.VITE_ML_API_URL || "").trim().replace(/\/+$/, "");
   const mlApiKey = import.meta.env.VITE_ML_API_KEY;
 
   // 1. Fetch available donors from database
-  const { data: rawDonors, error } = await supabase.rpc("get_available_donors");
-  if (error || !rawDonors) {
-    console.error("Error fetching donors:", error);
+  let donors: Donor[] = [];
+  try {
+    const { data: rawDonors, error } = await supabase.rpc("get_available_donors");
+    if (error || !rawDonors) {
+      console.error("Error fetching donors:", error);
+      return [];
+    }
+    donors = (rawDonors as Donor[]).filter(
+      (d) => Number.isFinite(d.latitude) && Number.isFinite(d.longitude),
+    );
+  } catch (err) {
+    console.error("Failed to fetch available donors:", err);
     return [];
   }
-  const donors = rawDonors as Donor[];
 
   // 2. Try external ML Service if configured
   if (mlApiUrl) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 6000);
     try {
       const startTime = performance.now();
       const res = await fetch(`${mlApiUrl}/match`, {
@@ -135,6 +148,7 @@ export async function matchDonorsForRequest(params: {
           "Content-Type": "application/json",
           ...(mlApiKey ? { Authorization: `Bearer ${mlApiKey}` } : {}),
         },
+        signal: controller.signal,
         body: JSON.stringify({
           request_id: params.requestId,
           blood_group: params.bloodGroup,
@@ -146,7 +160,7 @@ export async function matchDonorsForRequest(params: {
             latitude: d.latitude,
             longitude: d.longitude,
             is_available: d.is_available,
-            available_days: d.available_days,
+            available_days: d.available_days || [],
           })),
         }),
       });
@@ -155,62 +169,62 @@ export async function matchDonorsForRequest(params: {
         const json = await res.json();
         const latencyMs = Math.round(performance.now() - startTime);
 
-        // Audit prediction log
-        logPrediction({
-          modelName: json.model_name || "xgboost_ltr",
-          modelVersion: json.model_version || "1.0.0",
-          inputHash: params.requestId,
-          output: json,
-          latencyMs,
-        });
+        if (Array.isArray(json?.ranked_donors)) {
+          // Audit prediction log (non-blocking)
+          void logPrediction({
+            modelName: json.model_name || "xgboost_ltr",
+            modelVersion: json.model_version || "1.0.0",
+            inputHash: params.requestId,
+            output: json,
+            latencyMs,
+          });
 
-        // Merge ML scores with local donor detail
-        const scoreMap = new Map<string, { score: number; reasons: string[] }>(
-          json.ranked_donors.map((rd: { id: string; score: number; reasons: string[] }) => [
-            rd.id,
-            { score: rd.score, reasons: rd.reasons },
-          ]),
-        );
+          // Merge ML scores with local donor detail
+          const scoreMap = new Map<string, { score: number; reasons: string[] }>(
+            json.ranked_donors
+              .filter(
+                (rd: { id?: unknown; score?: unknown }) =>
+                  typeof rd?.id === "string" && Number.isFinite(Number(rd?.score)),
+              )
+              .map((rd: { id: string; score: number; reasons?: string[] }) => [
+                rd.id,
+                {
+                  score: Number(rd.score),
+                  reasons: Array.isArray(rd.reasons) ? rd.reasons : [],
+                },
+              ]),
+          );
 
-        return donors
-          .filter((d) => scoreMap.has(d.id))
-          .map((d) => {
-            const mlInfo = scoreMap.get(d.id)!;
-            const distKm = haversineKm(
-              { lat: params.latitude, lng: params.longitude },
-              { lat: d.latitude, lng: d.longitude },
-            );
-            return {
-              ...d,
-              matchScore: Math.round(mlInfo.score),
-              distanceKm: Number(distKm.toFixed(2)),
-              reasons: mlInfo.reasons,
-            };
-          })
-          .sort((a, b) => b.matchScore - a.matchScore);
+          return donors
+            .filter((d) => scoreMap.has(d.id))
+            .map((d) => {
+              const mlInfo = scoreMap.get(d.id)!;
+              const distKm = haversineKm(
+                { lat: params.latitude, lng: params.longitude },
+                { lat: d.latitude, lng: d.longitude },
+              );
+              return {
+                ...d,
+                matchScore: Math.min(100, Math.max(0, Math.round(mlInfo.score))),
+                distanceKm: Number.isFinite(distKm) ? Number(distKm.toFixed(2)) : 0,
+                reasons: mlInfo.reasons,
+              };
+            })
+            .sort((a, b) => b.matchScore - a.matchScore);
+        }
       }
     } catch (err) {
       console.warn(
-        "[ML Service] ML endpoint unreachable, falling back to deterministic ranker:",
+        "[ML Service] ML endpoint unreachable or timed out, falling back to deterministic ranker:",
         err,
       );
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 
   // 3. Fallback deterministic scoring
   return rankDonorsFallback(params.bloodGroup, params.latitude, params.longitude, donors);
-}
-
-export interface DemandForecastResult {
-  region: string;
-  bloodGroup: string;
-  horizonDays: number;
-  forecast: ForecastPoint[];
-  totalProjected: number;
-  peakDay: string;
-  actualRequestsCount: number;
-  actualUnitsCount: number;
-  topRequestedBloodGroup: string;
 }
 
 // Data-driven demand forecasting based on actual website blood_requests
@@ -219,23 +233,41 @@ export async function forecastDemand(params: {
   bloodGroup?: string;
   horizonDays?: number;
 }): Promise<DemandForecastResult> {
-  const horizon = params.horizonDays || 14;
+  const horizon = Math.max(1, params.horizonDays || 14);
   const bloodGroup = params.bloodGroup || "All";
   const region = params.region || "Global";
 
-  // 1. Fetch real blood requests from Supabase database
-  let dbQuery = supabase
-    .from("blood_requests")
-    .select("id, blood_group, units_needed, urgency, created_at, needed_by, status");
+  let requestsList: Array<{
+    id: string;
+    blood_group: string;
+    units_needed: number;
+    urgency: string;
+    created_at: string;
+    needed_by: string | null;
+    status: string;
+  }> = [];
 
-  if (bloodGroup !== "All") {
-    dbQuery = dbQuery.eq("blood_group", bloodGroup);
+  try {
+    // 1. Fetch real blood requests from Supabase database
+    let dbQuery = supabase
+      .from("blood_requests")
+      .select("id, blood_group, units_needed, urgency, created_at, needed_by, status");
+
+    if (bloodGroup !== "All") {
+      dbQuery = dbQuery.eq("blood_group", bloodGroup);
+    }
+
+    const { data: dbRequests, error } = await dbQuery;
+    if (error) {
+      console.warn("Forecast DB query error, using baseline curve:", error.message);
+    } else if (dbRequests) {
+      requestsList = dbRequests;
+    }
+  } catch (err) {
+    console.warn("Forecast DB fetch failed, using baseline curve:", err);
   }
 
-  const { data: dbRequests } = await dbQuery;
-
   // Aggregate stats from actual website requests
-  const requestsList = dbRequests ?? [];
   const actualRequestsCount = requestsList.length;
   let actualUnitsCount = 0;
   const groupCounts: Record<string, number> = {};
@@ -244,14 +276,19 @@ export async function forecastDemand(params: {
   const actualDateDemand: Record<string, number> = {};
 
   requestsList.forEach((req) => {
-    const units = req.units_needed || 1;
+    const units = Number.isFinite(req.units_needed) && req.units_needed > 0 ? req.units_needed : 1;
     actualUnitsCount += units;
 
-    groupCounts[req.blood_group] = (groupCounts[req.blood_group] || 0) + units;
+    if (req.blood_group) {
+      groupCounts[req.blood_group] = (groupCounts[req.blood_group] || 0) + units;
+    }
 
-    // Use needed_by or created_at date
-    const targetDateStr = (req.needed_by || req.created_at).slice(0, 10);
-    actualDateDemand[targetDateStr] = (actualDateDemand[targetDateStr] || 0) + units;
+    // Use needed_by or created_at date safely
+    const rawDate = req.needed_by || req.created_at;
+    if (typeof rawDate === "string" && rawDate.length >= 10) {
+      const targetDateStr = rawDate.slice(0, 10);
+      actualDateDemand[targetDateStr] = (actualDateDemand[targetDateStr] || 0) + units;
+    }
   });
 
   // Determine top requested blood group in website database
@@ -287,10 +324,10 @@ export async function forecastDemand(params: {
     // Time-series forecast curve incorporating actual database requests
     const trendMultiplier = isWeekend ? 1.2 : 0.95;
     const seasonalFactor = Math.sin(i * 0.5) * 0.3 + 1.0;
-    
+
     const predicted = Math.max(
       actualForDate,
-      Math.round((baseRate * 0.3 + actualForDate) * trendMultiplier * seasonalFactor)
+      Math.round((baseRate * 0.3 + actualForDate) * trendMultiplier * seasonalFactor),
     );
 
     const lower = Math.max(0, Math.round(predicted * 0.7));
@@ -332,7 +369,7 @@ export async function logPrediction(params: {
   latencyMs: number;
 }) {
   try {
-    await supabase.from("ml_predictions").insert({
+    const { error } = await supabase.from("ml_predictions").insert({
       model_name: params.modelName,
       model_version: params.modelVersion,
       request_type: "donor_match",
@@ -340,6 +377,9 @@ export async function logPrediction(params: {
       output: params.output as unknown as import("@/integrations/supabase/types").Json,
       latency_ms: params.latencyMs,
     });
+    if (error) {
+      console.warn("Could not log ML prediction:", error.message);
+    }
   } catch (err) {
     console.error("Failed to log ML prediction:", err);
   }

@@ -4,8 +4,6 @@ import {
   Droplet,
   Plus,
   MapPin,
-  Calendar,
-  AlertTriangle,
   Loader2,
   CheckCircle2,
   Clock,
@@ -13,8 +11,6 @@ import {
   Filter,
   MessageCircle,
   Heart,
-  UserCheck,
-  ShieldAlert,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -31,6 +27,7 @@ import {
 import { BLOOD_GROUPS, type Donor } from "@/lib/donors";
 import { isBloodCompatible } from "@/lib/ml.functions";
 import { buildWhatsAppUrl } from "@/lib/distance";
+import { getCurrentCoordinates, triggerHaptic } from "@/lib/device";
 import Navbar from "@/components/Navbar";
 
 export interface BloodRequest {
@@ -70,6 +67,9 @@ export default function BloodRequests() {
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [locLoading, setLocLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [showManualCoords, setShowManualCoords] = useState(false);
+  const [manualLat, setManualLat] = useState("");
+  const [manualLng, setManualLng] = useState("");
 
   useEffect(() => {
     document.title = "Blood Requests · BloodMap AI";
@@ -78,113 +78,156 @@ export default function BloodRequests() {
 
   async function fetchUserAndRequests() {
     setLoading(true);
-    const { data: u } = await supabase.auth.getUser();
-    if (u.user) {
-      setCurrentUserId(u.user.id);
-      // Fetch donor profile if user is a registered donor
-      const { data: dData } = await supabase
-        .from("donors")
-        .select("*")
-        .eq("user_id", u.user.id)
-        .maybeSingle();
-      if (dData) {
-        setDonorProfile(dData as Donor);
+    try {
+      const { data: u } = await supabase.auth.getUser();
+      if (u.user) {
+        setCurrentUserId(u.user.id);
+        // Fetch donor profile if user is a registered donor
+        const { data: dData } = await supabase
+          .from("donors")
+          .select("*")
+          .eq("user_id", u.user.id)
+          .maybeSingle();
+        if (dData) {
+          setDonorProfile(dData as Donor);
+        }
       }
+
+      // Fetch own requests & open requests via Security Definer RPC
+      const [{ data: ownData, error: ownErr }, { data: openRpcData, error: rpcErr }] =
+        await Promise.all([
+          supabase.from("blood_requests").select("*").order("created_at", { ascending: false }),
+          supabase.rpc("get_open_blood_requests"),
+        ]);
+
+      if (ownErr && rpcErr) {
+        toast.error(ownErr.message || rpcErr.message || "Failed to load blood requests.");
+      }
+
+      const reqMap = new Map<string, BloodRequest>();
+
+      ((openRpcData as Partial<BloodRequest>[] | null) || []).forEach((r) => {
+        if (r.id) {
+          reqMap.set(r.id, {
+            id: r.id,
+            user_id: r.user_id || "",
+            patient_name: r.patient_name || "Emergency Patient",
+            blood_group: r.blood_group || "O+",
+            units_needed: r.units_needed || 1,
+            urgency: (r.urgency as BloodRequest["urgency"]) || "normal",
+            status: (r.status as BloodRequest["status"]) || "open",
+            latitude: Number.isFinite(r.latitude) ? (r.latitude as number) : 0,
+            longitude: Number.isFinite(r.longitude) ? (r.longitude as number) : 0,
+            needed_by: r.needed_by || null,
+            reason: r.reason || null,
+            notes: r.notes || null,
+            created_at: r.created_at || new Date().toISOString(),
+          });
+        }
+      });
+
+      ((ownData as BloodRequest[] | null) || []).forEach((r) => {
+        reqMap.set(r.id, r);
+      });
+
+      const merged = Array.from(reqMap.values()).sort(
+        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+      );
+
+      setRequests(merged);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to load blood requests.");
+    } finally {
+      setLoading(false);
     }
-
-    // Fetch own requests
-    const { data: ownData } = await supabase
-      .from("blood_requests")
-      .select("*")
-      .order("created_at", { ascending: false });
-
-    // Fetch all open requests via Security Definer RPC
-    const { data: openRpcData } = await supabase.rpc("get_open_blood_requests");
-
-    const reqMap = new Map<string, BloodRequest>();
-
-    (openRpcData as Partial<BloodRequest>[] | null || []).forEach((r) => {
-      if (r.id) {
-        reqMap.set(r.id, {
-          id: r.id,
-          user_id: r.user_id || "",
-          patient_name: r.patient_name || "Emergency Patient",
-          blood_group: r.blood_group || "O+",
-          units_needed: r.units_needed || 1,
-          urgency: (r.urgency as any) || "normal",
-          status: (r.status as any) || "open",
-          latitude: r.latitude || 0,
-          longitude: r.longitude || 0,
-          needed_by: r.needed_by || null,
-          reason: r.reason || null,
-          notes: r.notes || null,
-          created_at: r.created_at || new Date().toISOString(),
-        });
-      }
-    });
-
-    (ownData as BloodRequest[] | null || []).forEach((r) => {
-      reqMap.set(r.id, r);
-    });
-
-    const merged = Array.from(reqMap.values()).sort(
-      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-    );
-
-    setRequests(merged);
-    setLoading(false);
   }
 
-  function captureLocation() {
-    if (!("geolocation" in navigator)) return toast.error("Geolocation not supported");
+  async function captureLocation() {
+    triggerHaptic();
     setLocLoading(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-        setLocLoading(false);
-        toast.success("Location captured");
-      },
-      (err) => {
-        setLocLoading(false);
-        toast.error(err.message || "Location denied");
-      },
-      { enableHighAccuracy: true, timeout: 10000 },
-    );
+    try {
+      const position = await getCurrentCoordinates();
+      setCoords(position);
+      setManualLat(position.lat.toFixed(5));
+      setManualLng(position.lng.toFixed(5));
+      setShowManualCoords(false);
+      toast.success("Location captured successfully");
+    } catch (err: unknown) {
+      toast.error((err as Error)?.message || "Location access denied");
+      setShowManualCoords(true);
+    } finally {
+      setLocLoading(false);
+    }
+  }
+
+  function applyManualCoords() {
+    const lat = parseFloat(manualLat);
+    const lng = parseFloat(manualLng);
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+      return toast.error("Enter a valid latitude between -90 and 90.");
+    }
+    if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+      return toast.error("Enter a valid longitude between -180 and 180.");
+    }
+    setCoords({ lat, lng });
+    toast.success("Coordinates saved.");
   }
 
   async function handleCreateRequest(e: React.FormEvent) {
     e.preventDefault();
     if (!coords) return toast.error("Capture GPS location for request");
     setSubmitting(true);
+    try {
+      const { data: u } = await supabase.auth.getUser();
+      if (!u.user) {
+        toast.error("Please sign in to create a blood request.");
+        navigate("/auth");
+        return;
+      }
 
-    const { data: u } = await supabase.auth.getUser();
-    if (!u.user) return setSubmitting(false);
+      const rawUnits = typeof units === "number" ? units : parseInt(String(units), 10);
+      const parsedUnits = Number.isFinite(rawUnits) ? Math.min(20, Math.max(1, rawUnits)) : 1;
 
-    const parsedUnits = typeof units === "number" ? units : Math.max(1, parseInt(units as string) || 1);
+      let neededByIso: string | null = null;
+      if (neededBy) {
+        const dt = new Date(neededBy);
+        if (Number.isNaN(dt.getTime())) {
+          toast.error("Please enter a valid date for 'Needed By'.");
+          return;
+        }
+        neededByIso = dt.toISOString();
+      }
 
-    const { data, error } = await supabase
-      .from("blood_requests")
-      .insert({
-        user_id: u.user.id,
-        patient_name: patientName || "Emergency Patient",
-        blood_group: bloodGroup,
-        units_needed: parsedUnits,
-        urgency,
-        latitude: coords.lat,
-        longitude: coords.lng,
-        needed_by: neededBy ? new Date(neededBy).toISOString() : null,
-        reason: reason || null,
-        status: "open",
-      })
-      .select()
-      .single();
+      const { data, error } = await supabase
+        .from("blood_requests")
+        .insert({
+          user_id: u.user.id,
+          patient_name: patientName.trim() || "Emergency Patient",
+          blood_group: bloodGroup,
+          units_needed: parsedUnits,
+          urgency,
+          latitude: coords.lat,
+          longitude: coords.lng,
+          needed_by: neededByIso,
+          reason: reason.trim() || null,
+          status: "open",
+        })
+        .select()
+        .single();
 
-    setSubmitting(false);
-    if (error) return toast.error(error.message);
+      if (error || !data) {
+        toast.error(error?.message || "Could not create blood request.");
+        return;
+      }
 
-    toast.success("Blood request created! Finding matches…");
-    setOpenModal(false);
-    navigate(`/requests/${data.id}`);
+      toast.success("Blood request created! Finding matches…");
+      setOpenModal(false);
+      navigate(`/requests/${data.id}`);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to create blood request.");
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   // Filter logic
@@ -218,7 +261,7 @@ export default function BloodRequests() {
   const matchingCount = useMemo(() => {
     if (!donorProfile) return 0;
     return requests.filter(
-      (r) => r.status === "open" && isBloodCompatible(donorProfile.blood_group, r.blood_group)
+      (r) => r.status === "open" && isBloodCompatible(donorProfile.blood_group, r.blood_group),
     ).length;
   }, [requests, donorProfile]);
 
@@ -237,10 +280,13 @@ export default function BloodRequests() {
               </div>
               <div>
                 <h3 className="font-bold text-foreground text-base">
-                  You match {matchingCount} urgent blood {matchingCount === 1 ? "request" : "requests"}!
+                  You match {matchingCount} urgent blood{" "}
+                  {matchingCount === 1 ? "request" : "requests"}!
                 </h3>
                 <p className="text-xs text-muted-foreground">
-                  Your blood group <span className="font-bold text-foreground">{donorProfile.blood_group}</span> can save lives. View requests you can donate to below.
+                  Your blood group{" "}
+                  <span className="font-bold text-foreground">{donorProfile.blood_group}</span> can
+                  save lives. View requests you can donate to below.
                 </p>
               </div>
             </div>
@@ -383,8 +429,14 @@ export default function BloodRequests() {
 
       {/* Create Request Modal */}
       {openModal && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 overflow-y-auto">
-          <div className="w-full max-w-lg rounded-2xl bg-background p-6 shadow-2xl space-y-5 my-8 max-h-[90vh] overflow-y-auto">
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 overflow-y-auto"
+          onClick={() => setOpenModal(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl bg-background p-5 sm:p-6 shadow-2xl space-y-5 my-8 max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b pb-3">
               <h2 className="text-xl font-bold flex items-center gap-2 text-primary">
                 <Droplet className="w-6 h-6 fill-primary" /> Create Emergency Blood Request
@@ -475,23 +527,54 @@ export default function BloodRequests() {
                 <Label>Location GPS</Label>
                 <button
                   type="button"
+                  disabled={locLoading}
                   onClick={captureLocation}
-                  className="w-full rounded-xl border border-dashed border-primary/40 bg-primary/5 p-3 flex items-center justify-between hover:bg-primary/10 transition"
+                  className="w-full rounded-xl border border-dashed border-primary/40 bg-primary/5 p-3 flex items-center justify-between hover:bg-primary/10 transition disabled:opacity-60"
                 >
-                  <div className="flex items-center gap-3">
-                    <MapPin className="w-5 h-5 text-primary" />
-                    <span className="text-sm font-medium">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <MapPin className="w-5 h-5 text-primary shrink-0" />
+                    <span className="text-sm font-medium truncate">
                       {coords
                         ? `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`
                         : "Tap to set GPS location"}
                     </span>
                   </div>
                   {locLoading ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-primary" />
+                    <Loader2 className="w-4 h-4 animate-spin text-primary shrink-0" />
                   ) : coords ? (
-                    <CheckCircle2 className="w-4 h-4 text-green-600" />
+                    <CheckCircle2 className="w-4 h-4 text-green-600 shrink-0" />
                   ) : null}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setShowManualCoords((v) => !v)}
+                  className="text-xs text-primary hover:underline font-medium"
+                >
+                  {showManualCoords
+                    ? "Hide manual coordinates"
+                    : "GPS unavailable? Enter coordinates manually"}
+                </button>
+                {showManualCoords && (
+                  <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 pt-1">
+                    <Input
+                      type="number"
+                      step="any"
+                      placeholder="Latitude"
+                      value={manualLat}
+                      onChange={(e) => setManualLat(e.target.value)}
+                    />
+                    <Input
+                      type="number"
+                      step="any"
+                      placeholder="Longitude"
+                      value={manualLng}
+                      onChange={(e) => setManualLng(e.target.value)}
+                    />
+                    <Button type="button" variant="outline" onClick={applyManualCoords}>
+                      Set
+                    </Button>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2">
@@ -540,14 +623,14 @@ function RequestCard({
     request.status === "open" &&
     isBloodCompatible(donorProfile.blood_group, request.blood_group);
 
-  const urgencyColors = {
+  const urgencyColors: Record<string, string> = {
     critical: "bg-red-600 text-white font-bold animate-pulse",
     high: "bg-orange-500 text-white font-semibold",
     normal: "bg-blue-500 text-white",
     low: "bg-gray-400 text-white",
   };
 
-  const statusColors = {
+  const statusColors: Record<string, string> = {
     open: "border-emerald-500 text-emerald-600 bg-emerald-50",
     matched: "border-blue-500 text-blue-600 bg-blue-50",
     fulfilled: "border-purple-500 text-purple-600 bg-purple-50",
@@ -556,6 +639,10 @@ function RequestCard({
   };
 
   const donateMsg = `Hello,\n\nI saw your blood request on BloodMap AI for ${request.blood_group} blood (${request.units_needed} units).\nI am a compatible registered donor (${donorProfile?.blood_group}) and ready to donate!\n\nPlease contact me to coordinate.`;
+  const offerUrl = donorProfile ? buildWhatsAppUrl(donorProfile.whatsapp_number, donateMsg) : "#";
+  const createdDate = new Date(request.created_at);
+  const createdLabel = Number.isNaN(createdDate.getTime()) ? "—" : createdDate.toLocaleDateString();
+  const hasCoords = Number.isFinite(request.latitude) && Number.isFinite(request.longitude);
 
   return (
     <div className="glass-card rounded-2xl p-5 hover:shadow-glow transition-all flex flex-col justify-between space-y-4 relative border border-white/20">
@@ -570,9 +657,9 @@ function RequestCard({
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="font-bold text-lg">{request.patient_name || "Emergency Patient"}</div>
-            <div className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5">
-              <Clock className="w-3 h-3" />
-              Created {new Date(request.created_at).toLocaleDateString()}
+            <div className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5 flex-wrap">
+              <Clock className="w-3 h-3 shrink-0" />
+              Created {createdLabel}
               {isOwner && <span className="ml-1 text-primary font-semibold">(Your Request)</span>}
             </div>
           </div>
@@ -584,12 +671,12 @@ function RequestCard({
 
         <div className="mt-4 flex flex-wrap gap-2">
           <span
-            className={`px-2.5 py-0.5 rounded-full text-xs uppercase tracking-wide ${urgencyColors[request.urgency]}`}
+            className={`px-2.5 py-0.5 rounded-full text-xs uppercase tracking-wide ${urgencyColors[request.urgency] || urgencyColors.normal}`}
           >
             {request.urgency} urgency
           </span>
           <span
-            className={`px-2.5 py-0.5 rounded-full text-xs uppercase tracking-wide border ${statusColors[request.status]}`}
+            className={`px-2.5 py-0.5 rounded-full text-xs uppercase tracking-wide border ${statusColors[request.status] || statusColors.open}`}
           >
             {request.status}
           </span>
@@ -607,22 +694,24 @@ function RequestCard({
         <div className="text-xs text-muted-foreground flex items-center justify-between">
           <span className="flex items-center gap-1">
             <MapPin className="w-3.5 h-3.5 text-primary" />
-            {request.latitude.toFixed(2)}, {request.longitude.toFixed(2)}
+            {hasCoords
+              ? `${request.latitude.toFixed(2)}, ${request.longitude.toFixed(2)}`
+              : "Location pending"}
           </span>
         </div>
 
-        <div className="flex gap-2 pt-1">
+        <div className="flex flex-col sm:flex-row gap-2 pt-1">
           <Button asChild variant="outline" size="sm" className="flex-1">
             <Link to={`/requests/${request.id}`}>View Details & Matches</Link>
           </Button>
 
-          {isCompatibleDonor && donorProfile && (
-            <Button asChild size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white shadow-glow">
-              <a
-                href={buildWhatsAppUrl(donorProfile.whatsapp_number, donateMsg)}
-                target="_blank"
-                rel="noreferrer"
-              >
+          {isCompatibleDonor && donorProfile && offerUrl !== "#" && (
+            <Button
+              asChild
+              size="sm"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white shadow-glow"
+            >
+              <a href={offerUrl} target="_blank" rel="noreferrer">
                 <MessageCircle className="w-4 h-4 mr-1" /> Offer Donation
               </a>
             </Button>

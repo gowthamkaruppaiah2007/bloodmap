@@ -11,6 +11,26 @@ export interface Coordinates {
 }
 
 let mobileAppInitialized = false;
+let sharedAudioCtx: AudioContext | null = null;
+
+function getAudioContext(): AudioContext | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === "suspended") {
+      void sharedAudioCtx.resume();
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Checks whether the application is running inside a native mobile container (iOS / Android)
@@ -211,5 +231,123 @@ export async function triggerMatchSuccessVibration() {
     }
   } catch {
     // Graceful silence on unsupported browsers
+  }
+}
+
+/**
+ * Plays a realistic low-frequency haptic/vibration buzz using the Web Audio API.
+ * Works on desktop browsers, mobile web, and Capacitor WebViews with zero external files.
+ */
+export function playVibrationSound(durationMs: number = 120, volume: number = 0.14) {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  try {
+    const now = ctx.currentTime;
+    const dur = Math.max(0.04, durationMs / 1000);
+
+    // Core motor hum (low-frequency triangle wave for tactile buzz character)
+    const carrier = ctx.createOscillator();
+    carrier.type = "triangle";
+    carrier.frequency.setValueAtTime(125, now);
+    carrier.frequency.exponentialRampToValueAtTime(98, now + dur);
+
+    // Amplitude-modulation tremor (~28 Hz) to mimic phone vibration motor rattle
+    const lfo = ctx.createOscillator();
+    lfo.type = "sine";
+    lfo.frequency.setValueAtTime(28, now);
+
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.setValueAtTime(volume * 0.45, now);
+
+    const masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime(0.0001, now);
+    masterGain.gain.linearRampToValueAtTime(volume, now + 0.015);
+    masterGain.gain.setValueAtTime(volume * 0.9, Math.max(now + 0.02, now + dur - 0.025));
+    masterGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    lfo.connect(lfoGain);
+    lfoGain.connect(masterGain.gain);
+    carrier.connect(masterGain);
+    masterGain.connect(ctx.destination);
+
+    carrier.start(now);
+    lfo.start(now);
+    carrier.stop(now + dur + 0.02);
+    lfo.stop(now + dur + 0.02);
+  } catch {
+    // Graceful silence if audio playback is blocked
+  }
+}
+
+/**
+ * Plays a soft radar-scan pulse combined with a light vibration buzz.
+ */
+export function playScanPulseSound() {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  try {
+    const now = ctx.currentTime;
+
+    // Subtle vibration motor tick
+    playVibrationSound(85, 0.11);
+
+    // Gentle high-tech radar sonar blip
+    const ping = ctx.createOscillator();
+    ping.type = "sine";
+    ping.frequency.setValueAtTime(520, now);
+    ping.frequency.exponentialRampToValueAtTime(660, now + 0.14);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.06, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+
+    ping.connect(gain);
+    gain.connect(ctx.destination);
+
+    ping.start(now);
+    ping.stop(now + 0.2);
+  } catch {
+    // Graceful silence
+  }
+}
+
+/**
+ * Plays a crisp celebratory chime + buzz when AI donor matches are revealed.
+ */
+export function playMatchSuccessSound() {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  try {
+    const now = ctx.currentTime;
+    playVibrationSound(95, 0.12);
+
+    const notes = [
+      { freq: 523.25, start: 0, dur: 0.16 }, // C5
+      { freq: 659.25, start: 0.09, dur: 0.18 }, // E5
+      { freq: 783.99, start: 0.18, dur: 0.28 }, // G5
+    ];
+
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(n.freq, now + n.start);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now + n.start);
+      gain.gain.linearRampToValueAtTime(0.08, now + n.start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.start(now + n.start);
+      osc.stop(now + n.start + n.dur + 0.02);
+    }
+  } catch {
+    // Graceful silence
   }
 }

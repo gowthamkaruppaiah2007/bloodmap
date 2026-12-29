@@ -20,7 +20,13 @@ import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { matchDonorsForRequest, isBloodCompatible, type ScoredDonor } from "@/lib/ml.functions";
 import { buildWhatsAppUrl, formatDistance } from "@/lib/distance";
-import { triggerMatchSuccessVibration, triggerVibration } from "@/lib/device";
+import {
+  playMatchSuccessSound,
+  playScanPulseSound,
+  playVibrationSound,
+  triggerMatchSuccessVibration,
+  triggerVibration,
+} from "@/lib/device";
 import type { Donor } from "@/lib/donors";
 import type { BloodRequest } from "./BloodRequests";
 import Navbar from "@/components/Navbar";
@@ -49,6 +55,7 @@ export default function RequestDetail() {
   const [invitedIds, setInvitedIds] = useState<Set<string>>(new Set());
   const mountedRef = useRef(true);
   const scanIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const buzzTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -57,6 +64,10 @@ export default function RequestDetail() {
       if (scanIntervalRef.current) {
         clearInterval(scanIntervalRef.current);
         scanIntervalRef.current = null;
+      }
+      if (buzzTimeoutRef.current) {
+        clearTimeout(buzzTimeoutRef.current);
+        buzzTimeoutRef.current = null;
       }
     };
   }, []);
@@ -157,9 +168,19 @@ export default function RequestDetail() {
       clearInterval(scanIntervalRef.current);
       scanIntervalRef.current = null;
     }
+    if (buzzTimeoutRef.current) {
+      clearTimeout(buzzTimeoutRef.current);
+      buzzTimeoutRef.current = null;
+    }
 
-    // Immediate tactile vibration on tap
+    // Immediate tactile vibration + double-buzz sound on tap
     void triggerVibration([60, 40, 100]);
+    playVibrationSound(110, 0.16);
+    buzzTimeoutRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        playVibrationSound(140, 0.15);
+      }
+    }, 150);
 
     setHasSearched(true);
     setMatchingLoading(true);
@@ -178,6 +199,7 @@ export default function RequestDetail() {
       setScanStep(currentStep);
       setScanProgress((prev) => Math.min(92, prev + 22));
       void triggerVibration(25);
+      playScanPulseSound();
     }, stepDurationMs);
 
     try {
@@ -197,6 +219,7 @@ export default function RequestDetail() {
       setRankedDonors(donors);
       setRevealKey((k) => k + 1);
       void triggerMatchSuccessVibration();
+      playMatchSuccessSound();
     } catch (err: unknown) {
       if (!mountedRef.current) return;
       const msg = err instanceof Error ? err.message : "Failed to rank compatible donors.";

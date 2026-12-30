@@ -1011,7 +1011,7 @@ export default function RequestDetail() {
                       ) : (
                         <BellRing className="w-3.5 h-3.5 mr-1" />
                       )}
-                      Notify All (FCM)
+                      Notify All
                     </Button>
                   )}
                   <Button
@@ -1245,7 +1245,7 @@ function DonorMatchCard({
           ) : (
             <BellRing className="w-4 h-4 mr-1.5" />
           )}
-          {isNotified ? "Alert Sent (Resend)" : "Notify via FCM"}
+          {isNotified ? "Alert Sent (Resend)" : "Notify"}
         </Button>
 
         <Button

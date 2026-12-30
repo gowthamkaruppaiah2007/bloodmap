@@ -10,6 +10,11 @@ import {
   Filter,
   Heart,
   ArrowRight,
+  BellRing,
+  CheckCircle2,
+  Clock,
+  Lock,
+  Phone,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -25,8 +30,14 @@ import {
 import { BLOOD_GROUPS, type Donor } from "@/lib/donors";
 import { buildWhatsAppUrl, formatDistance, haversineKm } from "@/lib/distance";
 import { isBloodCompatible } from "@/lib/ml.functions";
-import { getCurrentCoordinates, triggerHaptic } from "@/lib/device";
+import { getCurrentCoordinates, triggerHaptic, triggerMatchSuccessVibration } from "@/lib/device";
 import { isRequestExpired } from "@/lib/requests";
+import {
+  DONOR_ALERTS_CHANGED_EVENT,
+  NEARBY_RADIUS_KM,
+  sendDonorAlert,
+  type DonorAlert,
+} from "@/lib/donor-alerts";
 import type { BloodRequest } from "./BloodRequests";
 import Navbar from "@/components/Navbar";
 
@@ -42,6 +53,10 @@ export default function Home() {
   const [locating, setLocating] = useState(false);
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState<string>("all");
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [currentUserName, setCurrentUserName] = useState<string>("Someone nearby");
+  const [alertsByDonor, setAlertsByDonor] = useState<Record<string, DonorAlert>>({});
+  const [notifyingDonorId, setNotifyingDonorId] = useState<string | null>(null);
 
   useEffect(() => {
     document.title = "Find donors near you · BloodMap AI";
@@ -50,13 +65,21 @@ export default function Home() {
       try {
         const { data: u } = await supabase.auth.getUser();
         if (!u.user || cancelled) return;
+        setCurrentUserId(u.user.id);
         const { data: p } = await supabase
           .from("profiles")
-          .select("user_type")
+          .select("user_type, full_name")
           .eq("id", u.user.id)
           .maybeSingle();
 
         if (cancelled) return;
+        if (p?.full_name) {
+          setCurrentUserName(p.full_name);
+        } else if (u.user.user_metadata?.full_name) {
+          setCurrentUserName(String(u.user.user_metadata.full_name));
+        } else if (u.user.email) {
+          setCurrentUserName(u.user.email.split("@")[0]);
+        }
         if (!p?.user_type) {
           navigate("/onboarding");
           return;
@@ -151,25 +174,95 @@ export default function Home() {
 
     loadDonors();
 
-    const ch = supabase
-      .channel("donors-feed")
-      .on("postgres_changes", { event: "*", schema: "public", table: "donors" }, () => {
+    const ch = supabase.channel(
+      `donors-feed-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    );
+    try {
+      ch.on("postgres_changes", { event: "*", schema: "public", table: "donors" }, () => {
         loadDonors();
-      })
-      .subscribe();
+      }).subscribe();
+    } catch (err) {
+      console.warn("[Home] Donors realtime skipped:", err);
+    }
 
     return () => {
       cancelled = true;
-      supabase.removeChannel(ch);
+      void supabase.removeChannel(ch);
     };
   }, []);
 
+  // Load requester's sent donor alerts & subscribe to real-time Accept/Decline updates
+  useEffect(() => {
+    if (!currentUserId) {
+      setAlertsByDonor({});
+      return;
+    }
+    const uid = currentUserId;
+    let cancelled = false;
+
+    async function loadSentAlerts() {
+      try {
+        const { data } = await supabase
+          .from("donor_alerts" as never)
+          .select("*")
+          .eq("requester_id", uid);
+        if (cancelled || !data) return;
+        const next: Record<string, DonorAlert> = {};
+        (data as DonorAlert[]).forEach((a) => {
+          next[a.donor_id] = a;
+        });
+        setAlertsByDonor(next);
+      } catch {
+        // ignore if table unavailable
+      }
+    }
+
+    void loadSentAlerts();
+    window.addEventListener(DONOR_ALERTS_CHANGED_EVENT, loadSentAlerts);
+
+    const ch = supabase.channel(
+      `donor-alerts-sent-${uid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    );
+    try {
+      ch.on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "donor_alerts",
+          filter: `requester_id=eq.${uid}`,
+        },
+        (payload) => {
+          void loadSentAlerts();
+          if (payload.eventType === "UPDATE") {
+            const updated = payload.new as Partial<DonorAlert>;
+            if (updated?.status === "accepted") {
+              void triggerMatchSuccessVibration();
+              toast.success(
+                `A ${updated.blood_group || ""} donor accepted! Their WhatsApp number is now visible.`,
+              );
+            }
+          }
+        },
+      ).subscribe();
+    } catch (err) {
+      console.warn("[Home] Alerts realtime skipped:", err);
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener(DONOR_ALERTS_CHANGED_EVENT, loadSentAlerts);
+      void supabase.removeChannel(ch);
+    };
+  }, [currentUserId]);
+
   const enriched = useMemo(() => {
+    if (!center) return [];
     const q = query.trim().toLowerCase();
     return donors
       .map((d) => {
         const dist =
-          center && Number.isFinite(d.latitude) && Number.isFinite(d.longitude)
+          Number.isFinite(d.latitude) && Number.isFinite(d.longitude)
             ? haversineKm(center, { lat: d.latitude, lng: d.longitude })
             : undefined;
         return {
@@ -177,6 +270,7 @@ export default function Home() {
           distanceKm: dist != null && Number.isFinite(dist) ? dist : undefined,
         };
       })
+      .filter((d) => d.distanceKm != null && d.distanceKm <= NEARBY_RADIUS_KM)
       .filter((d) => (groupFilter === "all" ? true : d.blood_group === groupFilter))
       .filter((d) =>
         q
@@ -186,6 +280,41 @@ export default function Home() {
       )
       .sort((a, b) => (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity));
   }, [donors, query, groupFilter, center]);
+
+  async function handleNotifyDonor(donor: Donor) {
+    if (!currentUserId) {
+      toast.error("Please sign in to notify donors.");
+      navigate("/auth");
+      return;
+    }
+    if (notifyingDonorId) return;
+    triggerHaptic();
+    setNotifyingDonorId(donor.id);
+    try {
+      const res = await sendDonorAlert({
+        donor,
+        requesterId: currentUserId,
+        requesterName: currentUserName,
+      });
+      if (res.error || !res.alert) {
+        toast.error(res.error || "Could not send notification.");
+        return;
+      }
+      setAlertsByDonor((prev) => ({ ...prev, [donor.id]: res.alert as DonorAlert }));
+      void triggerMatchSuccessVibration();
+      if (res.fcmSent > 0) {
+        toast.success(
+          `Alert sent to ${donor.full_name || "donor"}! WhatsApp number will unlock after they accept.`,
+        );
+      } else {
+        toast.success(
+          `Notification saved for ${donor.full_name || "donor"}. They can accept it from their Bell icon!`,
+        );
+      }
+    } finally {
+      setNotifyingDonorId(null);
+    }
+  }
 
   async function searchNearby() {
     triggerHaptic();
@@ -318,10 +447,16 @@ export default function Home() {
 
         {/* Donor List Grid */}
         <section>
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-xl font-bold">Available Donors</h2>
-            <span className="text-xs text-muted-foreground bg-muted px-3 py-1 rounded-full">
-              {enriched.length} donors found
+          <div className="flex items-center justify-between gap-2 mb-4 flex-wrap">
+            <div>
+              <h2 className="text-xl font-bold">Available Donors</h2>
+              <p className="text-xs text-muted-foreground">
+                Showing donors within {NEARBY_RADIUS_KM} km · WhatsApp number unlocks after donor
+                accepts
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-muted-foreground bg-muted px-3 py-1 rounded-full">
+              {center ? `${enriched.length} within ${NEARBY_RADIUS_KM} km` : "Location needed"}
             </span>
           </div>
 
@@ -329,14 +464,40 @@ export default function Home() {
             <div className="grid place-items-center py-12 text-muted-foreground">
               <Loader2 className="w-6 h-6 animate-spin text-primary" />
             </div>
+          ) : !center ? (
+            <div className="glass-card rounded-2xl p-8 sm:p-10 text-center text-muted-foreground space-y-4">
+              <MapPin className="w-10 h-10 text-primary/50 mx-auto" />
+              <div className="space-y-1">
+                <p className="font-bold text-foreground">Enable location to find nearby donors</p>
+                <p className="text-sm max-w-md mx-auto">
+                  Only available donors within a {NEARBY_RADIUS_KM} km radius of your live location
+                  are shown here.
+                </p>
+              </div>
+              <Button onClick={searchNearby} disabled={locating} className="shadow-glow font-bold">
+                {locating ? (
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                ) : (
+                  <MapPin className="w-4 h-4 mr-2" />
+                )}
+                Enable Live Location
+              </Button>
+            </div>
           ) : enriched.length === 0 ? (
             <div className="glass-card rounded-2xl p-10 text-center text-muted-foreground">
-              No donors match your search criteria.
+              No available donors found within {NEARBY_RADIUS_KM} km matching your search.
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {enriched.map((d) => (
-                <DonorCard key={d.id} donor={d} />
+                <DonorCard
+                  key={d.id}
+                  donor={d}
+                  isSelf={Boolean(currentUserId && d.user_id === currentUserId)}
+                  alert={alertsByDonor[d.id] || null}
+                  notifying={notifyingDonorId === d.id}
+                  onNotify={() => handleNotifyDonor(d)}
+                />
               ))}
             </div>
           )}
@@ -362,13 +523,32 @@ function Stat({ label, value, icon }: { label: string; value: string; icon: Reac
   );
 }
 
-function DonorCard({ donor }: { donor: Donor & { distanceKm?: number } }) {
+function DonorCard({
+  donor,
+  isSelf,
+  alert,
+  notifying,
+  onNotify,
+}: {
+  donor: Donor & { distanceKm?: number };
+  isSelf: boolean;
+  alert: DonorAlert | null;
+  notifying: boolean;
+  onNotify: () => void;
+}) {
   const [imgBroken, setImgBroken] = useState(false);
   const safeName = donor.full_name || "Donor";
-  const waUrl = buildWhatsAppUrl(
-    donor.whatsapp_number,
-    `Hello,\n\nI found your profile on BloodMap AI.\nI urgently need ${donor.blood_group} blood.\n\nCan you please help?`,
-  );
+  const isAccepted = alert?.status === "accepted";
+  const isPending = alert?.status === "pending";
+  const isDeclined = alert?.status === "declined";
+  const canSeeWhatsApp = isSelf || isAccepted;
+
+  const waUrl = canSeeWhatsApp
+    ? buildWhatsAppUrl(
+        donor.whatsapp_number,
+        `Hello,\n\nI found your profile on BloodMap AI.\nI urgently need ${donor.blood_group} blood.\n\nCan you please help?`,
+      )
+    : "#";
   const initials =
     safeName
       .split(" ")
@@ -396,7 +576,14 @@ function DonorCard({ donor }: { donor: Donor & { distanceKm?: number } }) {
               </div>
             )}
             <div className="min-w-0">
-              <div className="font-bold text-lg leading-snug break-words">{safeName}</div>
+              <div className="font-bold text-lg leading-snug break-words flex items-center gap-1.5 flex-wrap">
+                <span>{safeName}</span>
+                {isSelf && (
+                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-primary/10 text-primary">
+                    You
+                  </span>
+                )}
+              </div>
               <div className="text-xs sm:text-sm text-muted-foreground">
                 {donor.distanceKm != null
                   ? `${formatDistance(donor.distanceKm)} away`
@@ -408,7 +595,41 @@ function DonorCard({ donor }: { donor: Donor & { distanceKm?: number } }) {
             {donor.blood_group}
           </span>
         </div>
-        <div className="mt-4 text-xs sm:text-sm text-muted-foreground space-y-1">
+
+        {/* Privacy / Acceptance status */}
+        {!isSelf && (
+          <div className="mt-3">
+            {isAccepted ? (
+              <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-3 py-2 flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 font-semibold">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  Accepted ·{" "}
+                  <span className="font-bold inline-flex items-center gap-1">
+                    <Phone className="w-3 h-3" />
+                    {donor.whatsapp_number || "No number"}
+                  </span>
+                </span>
+              </div>
+            ) : isPending ? (
+              <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-3 py-2 flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300 font-semibold">
+                <Clock className="w-4 h-4 shrink-0" />
+                <span>Waiting for donor to accept</span>
+              </div>
+            ) : isDeclined ? (
+              <div className="rounded-xl bg-muted px-3 py-2 flex items-center gap-2 text-xs text-muted-foreground font-medium">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>Request declined · Number hidden</span>
+              </div>
+            ) : (
+              <div className="rounded-xl bg-muted/60 px-3 py-2 flex items-center gap-2 text-xs text-muted-foreground">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>WhatsApp number unlocks after donor accepts</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="mt-3 text-xs sm:text-sm text-muted-foreground space-y-1">
           <div>
             <span className="font-medium text-foreground">Available Days:</span>{" "}
             {(donor.available_days || []).map((d) => String(d).slice(0, 3)).join(", ") || "—"}
@@ -420,24 +641,51 @@ function DonorCard({ donor }: { donor: Donor & { distanceKm?: number } }) {
         </div>
       </div>
 
-      <div className="pt-2 flex gap-2">
-        <Button asChild variant="outline" size="sm" className="flex-1">
+      <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <Button asChild variant="outline" className="h-11 rounded-xl font-semibold">
           <Link to={`/donors/${donor.id}`}>View details</Link>
         </Button>
-        {waUrl === "#" ? (
-          <Button
-            size="sm"
-            className="flex-1"
-            variant="secondary"
-            onClick={() => toast.error("This donor has no valid WhatsApp number.")}
-          >
-            <MessageCircle className="w-4 h-4 mr-1" /> WhatsApp
+
+        {isSelf ? (
+          <Button asChild variant="secondary" className="h-11 rounded-xl font-semibold">
+            <Link to="/profile">Edit Profile</Link>
           </Button>
+        ) : isAccepted ? (
+          waUrl === "#" ? (
+            <Button
+              className="h-11 rounded-xl font-bold"
+              variant="secondary"
+              onClick={() => toast.error("This donor has no valid WhatsApp number.")}
+            >
+              <MessageCircle className="w-4 h-4 mr-1.5" /> WhatsApp
+            </Button>
+          ) : (
+            <Button
+              asChild
+              className="h-11 rounded-xl font-bold bg-[#25D366] hover:bg-[#1fb858] text-white shadow-md shadow-emerald-500/25"
+            >
+              <a href={waUrl} target="_blank" rel="noreferrer">
+                <MessageCircle className="w-4 h-4 mr-1.5 fill-white/20" /> WhatsApp
+              </a>
+            </Button>
+          )
         ) : (
-          <Button asChild size="sm" className="flex-1 shadow-glow">
-            <a href={waUrl} target="_blank" rel="noreferrer">
-              <MessageCircle className="w-4 h-4 mr-1" /> WhatsApp
-            </a>
+          <Button
+            type="button"
+            disabled={notifying}
+            onClick={onNotify}
+            className={`h-11 rounded-xl font-bold cursor-pointer active:scale-[0.98] transition-all ${
+              isPending
+                ? "bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 border border-amber-500/35"
+                : "gradient-hero text-white shadow-glow"
+            }`}
+          >
+            {notifying ? (
+              <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+            ) : (
+              <BellRing className="w-4 h-4 mr-1.5" />
+            )}
+            {isPending ? "Resend Alert" : isDeclined ? "Notify Again" : "Notify"}
           </Button>
         )}
       </div>

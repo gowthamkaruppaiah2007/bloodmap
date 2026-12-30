@@ -10,13 +10,17 @@ import {
   Loader2,
   Navigation,
   X,
+  BellRing,
+  Lock,
+  CheckCircle2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import type { Donor } from "@/lib/donors";
 import { buildWhatsAppUrl, formatDistance, haversineKm } from "@/lib/distance";
-import { getCurrentCoordinates } from "@/lib/device";
+import { getCurrentCoordinates, triggerHaptic, triggerMatchSuccessVibration } from "@/lib/device";
+import { DONOR_ALERTS_CHANGED_EVENT, sendDonorAlert, type DonorAlert } from "@/lib/donor-alerts";
 import Navbar from "@/components/Navbar";
 
 const MapView = lazy(() => import("@/components/MapView"));
@@ -30,6 +34,10 @@ export default function DonorProfile() {
   const [routeInfo, setRouteInfo] = useState<{ km: number; min: number } | null>(null);
   const [routing, setRouting] = useState(false);
   const [imgBroken, setImgBroken] = useState(false);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [currentUserName, setCurrentUserName] = useState<string>("Someone nearby");
+  const [alert, setAlert] = useState<DonorAlert | null>(null);
+  const [notifying, setNotifying] = useState(false);
 
   useEffect(() => {
     document.title = "Donor profile · BloodMap AI";
@@ -44,6 +52,24 @@ export default function DonorProfile() {
       setLoading(true);
       try {
         let row: Donor | null = null;
+
+        const { data: u } = await supabase.auth.getUser();
+        if (!cancelled && u.user) {
+          setCurrentUserId(u.user.id);
+          const { data: p } = await supabase
+            .from("profiles")
+            .select("full_name")
+            .eq("id", u.user.id)
+            .maybeSingle();
+          if (!cancelled) {
+            setCurrentUserName(
+              p?.full_name ||
+                (u.user.user_metadata?.full_name as string) ||
+                u.user.email?.split("@")[0] ||
+                "Someone nearby",
+            );
+          }
+        }
 
         // 1. Try RPC function
         const { data, error } = await supabase.rpc("get_donor_detail", { _donor_id: id });
@@ -101,6 +127,60 @@ export default function DonorProfile() {
     };
   }, [id]);
 
+  // Load & subscribe to donor alert status so WhatsApp unlocks live once accepted
+  useEffect(() => {
+    if (!currentUserId || !donor?.id) {
+      setAlert(null);
+      return;
+    }
+    const uid = currentUserId;
+    const donorId = donor.id;
+    let cancelled = false;
+
+    async function loadAlert() {
+      try {
+        const { data } = await supabase
+          .from("donor_alerts" as never)
+          .select("*")
+          .eq("requester_id", uid)
+          .eq("donor_id", donorId)
+          .maybeSingle();
+        if (!cancelled) setAlert((data as DonorAlert | null) || null);
+      } catch {
+        // ignore if table unavailable
+      }
+    }
+
+    void loadAlert();
+    window.addEventListener(DONOR_ALERTS_CHANGED_EVENT, loadAlert);
+
+    const ch = supabase.channel(
+      `donor-profile-alert-${uid}-${donorId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    );
+    try {
+      ch.on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "donor_alerts",
+          filter: `requester_id=eq.${uid}`,
+        },
+        () => {
+          void loadAlert();
+        },
+      ).subscribe();
+    } catch (err) {
+      console.warn("[DonorProfile] Alerts realtime skipped:", err);
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener(DONOR_ALERTS_CHANGED_EVENT, loadAlert);
+      void supabase.removeChannel(ch);
+    };
+  }, [currentUserId, donor]);
+
   if (loading)
     return (
       <div className="min-h-screen flex flex-col bg-[var(--gradient-soft)]">
@@ -127,13 +207,42 @@ export default function DonorProfile() {
       </div>
     );
 
+  const isSelf = Boolean(currentUserId && donor.user_id === currentUserId);
+  const isAccepted = alert?.status === "accepted";
+  const isPending = alert?.status === "pending";
+  const canSeeWhatsApp = isSelf || isAccepted;
+
   const hasValidCoords = Number.isFinite(donor.latitude) && Number.isFinite(donor.longitude);
   const distance =
     center && hasValidCoords
       ? haversineKm(center, { lat: donor.latitude, lng: donor.longitude })
       : null;
   const waMsg = `Hello,\n\nI found your profile on BloodMap AI.\nI urgently need ${donor.blood_group} blood.\n\nCan you please help me?`;
-  const waUrl = buildWhatsAppUrl(donor.whatsapp_number, waMsg);
+  const waUrl = canSeeWhatsApp ? buildWhatsAppUrl(donor.whatsapp_number, waMsg) : "#";
+
+  async function handleNotify() {
+    if (!donor || !currentUserId || notifying) return;
+    triggerHaptic();
+    setNotifying(true);
+    try {
+      const res = await sendDonorAlert({
+        donor,
+        requesterId: currentUserId,
+        requesterName: currentUserName,
+      });
+      if (res.error || !res.alert) {
+        toast.error(res.error || "Failed to notify donor.");
+        return;
+      }
+      setAlert(res.alert);
+      void triggerMatchSuccessVibration();
+      toast.success(
+        `Notification sent to ${donor.full_name}! WhatsApp number unlocks once they accept.`,
+      );
+    } finally {
+      setNotifying(false);
+    }
+  }
 
   async function showDirections() {
     if (!donor) return;
@@ -228,11 +337,23 @@ export default function DonorProfile() {
             </div>
 
             <div className="mt-8 space-y-4">
-              <Row
-                icon={<Phone className="w-4 h-4" />}
-                label="WhatsApp"
-                value={donor.whatsapp_number}
-              />
+              {canSeeWhatsApp ? (
+                <Row
+                  icon={<Phone className="w-4 h-4 text-emerald-600" />}
+                  label={isAccepted ? "WhatsApp (Accepted)" : "WhatsApp"}
+                  value={donor.whatsapp_number || "Not provided"}
+                />
+              ) : (
+                <Row
+                  icon={<Lock className="w-4 h-4 text-amber-600" />}
+                  label="WhatsApp"
+                  value={
+                    isPending
+                      ? "Waiting for donor to accept your notification"
+                      : "Hidden until donor accepts your notification"
+                  }
+                />
+              )}
               <Row
                 icon={<Calendar className="w-4 h-4" />}
                 label="Available days"
@@ -262,19 +383,46 @@ export default function DonorProfile() {
             </div>
 
             <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {waUrl === "#" ? (
+              {canSeeWhatsApp ? (
+                waUrl === "#" ? (
+                  <Button
+                    size="lg"
+                    variant="secondary"
+                    className="h-12 rounded-2xl font-bold"
+                    onClick={() => toast.error("This donor has no valid WhatsApp number.")}
+                  >
+                    <MessageCircle className="w-5 h-5 mr-2" /> WhatsApp
+                  </Button>
+                ) : (
+                  <Button
+                    asChild
+                    size="lg"
+                    className="h-12 rounded-2xl font-extrabold bg-[#25D366] hover:bg-[#1fb858] text-white shadow-lg shadow-emerald-500/25"
+                  >
+                    <a href={waUrl} target="_blank" rel="noreferrer">
+                      <MessageCircle className="w-5 h-5 mr-2 fill-white/20" /> WhatsApp
+                    </a>
+                  </Button>
+                )
+              ) : (
                 <Button
                   size="lg"
-                  variant="secondary"
-                  onClick={() => toast.error("This donor has no valid WhatsApp number.")}
+                  disabled={notifying}
+                  onClick={handleNotify}
+                  className={`h-12 rounded-2xl font-extrabold cursor-pointer ${
+                    isPending
+                      ? "bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 border border-amber-500/35"
+                      : "gradient-hero text-white shadow-glow"
+                  }`}
                 >
-                  <MessageCircle className="w-5 h-5 mr-2" /> Send WhatsApp Request
-                </Button>
-              ) : (
-                <Button asChild size="lg" className="shadow-glow">
-                  <a href={waUrl} target="_blank" rel="noreferrer">
-                    <MessageCircle className="w-5 h-5 mr-2" /> Send WhatsApp Request
-                  </a>
+                  {notifying ? (
+                    <Loader2 className="w-5 h-5 mr-2 animate-spin" />
+                  ) : isAccepted ? (
+                    <CheckCircle2 className="w-5 h-5 mr-2" />
+                  ) : (
+                    <BellRing className="w-5 h-5 mr-2" />
+                  )}
+                  {isPending ? "Resend Alert" : "Notify Donor"}
                 </Button>
               )}
               <Button

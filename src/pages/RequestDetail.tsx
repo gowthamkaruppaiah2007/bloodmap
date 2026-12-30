@@ -1004,12 +1004,12 @@ export default function RequestDetail() {
                       size="sm"
                       disabled={notifyingAll}
                       onClick={handleNotifyAllMatched}
-                      className="h-7 text-xs rounded-full gradient-hero text-white shadow-glow"
+                      className="h-9 px-4 text-xs sm:text-sm font-bold rounded-full gradient-hero text-white shadow-glow active:scale-95 transition-transform"
                     >
                       {notifyingAll ? (
-                        <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+                        <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
                       ) : (
-                        <BellRing className="w-3.5 h-3.5 mr-1" />
+                        <BellRing className="w-4 h-4 mr-1.5" />
                       )}
                       Notify All
                     </Button>
@@ -1232,18 +1232,23 @@ function DonorMatchCard({
         </div>
       </div>
 
-      <div className="pt-3 border-t flex flex-col sm:flex-row gap-2">
+      <div className="pt-4 border-t border-border/70 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <Button
           onClick={onNotify}
           disabled={notifying}
           variant={isNotified ? "outline" : "default"}
-          className={`flex-1 ${!isNotified ? "gradient-hero text-white shadow-glow" : "border-emerald-500/40 text-emerald-700"}`}
-          size="sm"
+          className={`w-full h-12 rounded-2xl text-sm sm:text-base font-extrabold tracking-tight transition-all active:scale-[0.98] cursor-pointer ${
+            !isNotified
+              ? "gradient-hero text-white shadow-lg shadow-red-500/25 hover:opacity-95"
+              : "bg-emerald-500/10 border-2 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15"
+          }`}
         >
           {notifying ? (
-            <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+            <Loader2 className="w-5 h-5 mr-2 animate-spin" />
+          ) : isNotified ? (
+            <CheckCircle2 className="w-5 h-5 mr-2" />
           ) : (
-            <BellRing className="w-4 h-4 mr-1.5" />
+            <BellRing className="w-5 h-5 mr-2" />
           )}
           {isNotified ? "Alert Sent (Resend)" : "Notify"}
         </Button>
@@ -1251,14 +1256,12 @@ function DonorMatchCard({
         <Button
           onClick={onInvite}
           disabled={inviting}
-          variant="outline"
-          className="flex-1"
-          size="sm"
+          className="w-full h-12 rounded-2xl text-sm sm:text-base font-extrabold tracking-tight bg-[#25D366] hover:bg-[#1fb858] text-white shadow-lg shadow-emerald-500/25 transition-all active:scale-[0.98] cursor-pointer"
         >
           {inviting ? (
-            <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+            <Loader2 className="w-5 h-5 mr-2 animate-spin" />
           ) : (
-            <MessageCircle className="w-4 h-4 mr-1.5 text-emerald-600" />
+            <MessageCircle className="w-5 h-5 mr-2 fill-white/20" />
           )}
           {isInvited ? "Re-invite WA" : "WhatsApp"}
         </Button>

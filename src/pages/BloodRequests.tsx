@@ -14,6 +14,11 @@ import {
   Sparkles,
   AlertTriangle,
   BellRing,
+  ArrowRight,
+  Navigation,
+  X,
+  Users,
+  UserCheck,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -352,177 +357,270 @@ export default function BloodRequests() {
       {/* Shared Responsive Header */}
       <Navbar />
 
-      <main className="max-w-7xl mx-auto px-4 py-6 sm:py-8 space-y-6 flex-1 w-full">
-        {/* Banner for Donors */}
+      <main className="max-w-7xl mx-auto px-3.5 sm:px-6 pt-4 sm:pt-7 pb-12 space-y-5 sm:space-y-6 flex-1 w-full">
+        {/* Compatible Donor Match Alert Banner */}
         {donorProfile && matchingCount > 0 && (
-          <div className="glass-card rounded-2xl p-4 md:p-5 border-l-4 border-l-emerald-500 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-emerald-500/5 shadow-sm">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 text-emerald-600 flex items-center justify-center shrink-0">
-                <Heart className="w-6 h-6 fill-emerald-600" />
+          <div className="rounded-3xl p-4 sm:p-5 bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-500 text-white shadow-lg shadow-emerald-600/20 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3.5">
+            <div className="flex items-center gap-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center shrink-0 ring-2 ring-white/25">
+                <Heart className="w-6 h-6 fill-white text-white ai-heartbeat" />
               </div>
               <div>
-                <h3 className="font-bold text-foreground text-base">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-white/85">
+                  Life-Saving Match · {donorProfile.blood_group}
+                </div>
+                <h3 className="font-extrabold text-base sm:text-lg leading-snug">
                   You match {matchingCount} urgent blood{" "}
                   {matchingCount === 1 ? "request" : "requests"}!
                 </h3>
-                <p className="text-xs text-muted-foreground">
-                  Your blood group{" "}
-                  <span className="font-bold text-foreground">{donorProfile.blood_group}</span> can
-                  save lives. View requests you can donate to below.
-                </p>
               </div>
             </div>
             <Button
-              onClick={() => setFilterTab("matching")}
-              size="sm"
-              className="bg-emerald-600 hover:bg-emerald-700 text-white shadow-glow shrink-0 w-full sm:w-auto"
+              onClick={() => {
+                triggerHaptic();
+                setFilterTab("matching");
+              }}
+              className="bg-white text-emerald-700 hover:bg-white/95 font-extrabold rounded-2xl h-11 px-5 shadow-md shrink-0 w-full sm:w-auto active:scale-[0.98] transition-transform cursor-pointer"
             >
-              View Matching Requests ({matchingCount})
+              View Matching ({matchingCount})
+              <ArrowRight className="w-4 h-4 ml-1.5" />
             </Button>
           </div>
         )}
 
-        {/* Attractive Centered Hero Card with BIG Create Request Button */}
-        <section className="rounded-3xl gradient-hero text-white p-6 sm:p-10 shadow-2xl relative overflow-hidden">
-          <div className="absolute -top-20 -right-20 w-72 h-72 rounded-full bg-white/15 blur-3xl pointer-events-none" />
-          <div className="absolute -bottom-24 -left-20 w-72 h-72 rounded-full bg-black/20 blur-3xl pointer-events-none" />
+        {/* Mobile-First Hero Card with BIG Centered Create Request Button */}
+        <section className="rounded-3xl gradient-hero text-white p-5 sm:p-10 shadow-2xl shadow-red-500/20 relative overflow-hidden">
+          <div className="absolute -top-24 -right-24 w-72 h-72 rounded-full bg-white/15 blur-3xl pointer-events-none" />
+          <div className="absolute -bottom-24 -left-24 w-72 h-72 rounded-full bg-black/20 blur-3xl pointer-events-none" />
+          <div className="absolute top-6 right-8 opacity-10 pointer-events-none hidden sm:block">
+            <Droplet className="w-36 h-36 fill-white" />
+          </div>
 
-          <div className="relative z-10 flex flex-col items-center text-center max-w-2xl mx-auto space-y-5">
-            <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-white/20 backdrop-blur-md border border-white/25 text-xs font-bold uppercase tracking-wider">
-              <Sparkles className="w-3.5 h-3.5" /> Real-Time Emergency Network
+          <div className="relative z-10 flex flex-col items-center text-center max-w-2xl mx-auto space-y-4 sm:space-y-5">
+            <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/20 backdrop-blur-md border border-white/25 text-[11px] sm:text-xs font-bold uppercase tracking-wider">
+              <span className="w-2 h-2 rounded-full bg-emerald-300 animate-pulse" />
+              Real-Time Emergency Network
             </span>
 
             <div className="space-y-2">
-              <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight leading-tight flex items-center justify-center gap-2.5 flex-wrap">
-                <Droplet className="w-8 h-8 sm:w-10 sm:h-10 fill-white text-white shrink-0" />
-                <span>Emergency Blood Requests</span>
+              <h1 className="text-[28px] sm:text-5xl font-extrabold tracking-tight leading-[1.12] flex items-center justify-center gap-2 flex-wrap">
+                <Droplet className="w-7 h-7 sm:w-10 sm:h-10 fill-white text-white shrink-0" />
+                <span>Blood Requests</span>
               </h1>
-              <p className="text-sm sm:text-base text-white/90 max-w-xl mx-auto">
-                Need blood urgently? Post a request in seconds and match with verified compatible
-                donors near you using BloodMap AI.
+              <p className="text-xs sm:text-base text-white/90 max-w-lg mx-auto leading-relaxed">
+                Need blood urgently? Post a request in seconds and automatically notify eligible
+                compatible donors nearby.
               </p>
             </div>
 
             {/* BIG Centered Create Request Button */}
-            <div className="pt-2 w-full flex justify-center">
+            <div className="pt-1 sm:pt-2 w-full flex justify-center">
               <Button
                 onClick={() => {
                   triggerHaptic();
                   setOpenModal(true);
                 }}
                 size="lg"
-                className="bg-white text-red-600 hover:bg-white/95 font-extrabold text-lg sm:text-xl px-10 sm:px-14 py-7 sm:py-8 rounded-2xl shadow-2xl hover:scale-105 active:scale-95 transition-transform w-full sm:w-auto cursor-pointer ring-4 ring-white/30"
+                className="bg-white text-red-600 hover:bg-white/95 font-extrabold text-base sm:text-xl px-6 sm:px-14 h-14 sm:h-16 rounded-2xl shadow-2xl shadow-black/20 hover:scale-[1.03] active:scale-[0.98] transition-all w-full sm:w-auto cursor-pointer ring-4 ring-white/30"
               >
-                <Plus className="w-6 h-6 sm:w-7 sm:h-7 mr-2 stroke-[3]" /> Create Blood Request
+                <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-red-100 text-red-600 flex items-center justify-center mr-2.5 shrink-0">
+                  <Plus className="w-4 h-4 sm:w-5 sm:h-5 stroke-[3]" />
+                </span>
+                Create Blood Request
               </Button>
             </div>
 
-            {/* Quick Live Stats Strip */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 w-full pt-4">
-              <div className="rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 px-3 py-2.5">
-                <div className="text-xl sm:text-2xl font-extrabold leading-none">{openCount}</div>
-                <div className="text-[11px] uppercase tracking-wider text-white/80 font-semibold mt-1">
-                  Open
+            {/* Responsive 2x2 / 4-col Glass Stats Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 w-full pt-2 sm:pt-4">
+              <button
+                type="button"
+                onClick={() => setFilterTab("all")}
+                className="rounded-2xl bg-white/15 hover:bg-white/20 backdrop-blur-md border border-white/20 px-3 py-3 text-center transition cursor-pointer"
+              >
+                <div className="text-2xl sm:text-3xl font-extrabold leading-none tabular-nums">
+                  {openCount}
                 </div>
-              </div>
-              <div className="rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 px-3 py-2.5">
-                <div className="text-xl sm:text-2xl font-extrabold leading-none flex items-center justify-center gap-1">
-                  {criticalCount > 0 && <AlertTriangle className="w-4 h-4 text-amber-300" />}
+                <div className="text-[11px] uppercase tracking-wider text-white/85 font-semibold mt-1.5">
+                  Open Now
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFilterTab("all")}
+                className="rounded-2xl bg-white/15 hover:bg-white/20 backdrop-blur-md border border-white/20 px-3 py-3 text-center transition cursor-pointer"
+              >
+                <div className="text-2xl sm:text-3xl font-extrabold leading-none flex items-center justify-center gap-1 tabular-nums">
+                  {criticalCount > 0 && (
+                    <AlertTriangle className="w-4 h-4 sm:w-5 sm:h-5 text-amber-300 animate-pulse" />
+                  )}
                   {criticalCount}
                 </div>
-                <div className="text-[11px] uppercase tracking-wider text-white/80 font-semibold mt-1">
+                <div className="text-[11px] uppercase tracking-wider text-white/85 font-semibold mt-1.5">
                   Critical
                 </div>
-              </div>
-              <div className="rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 px-3 py-2.5">
-                <div className="text-xl sm:text-2xl font-extrabold leading-none">
-                  {donorProfile ? matchingCount : requests.length}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFilterTab(donorProfile ? "matching" : "others")}
+                className="rounded-2xl bg-white/15 hover:bg-white/20 backdrop-blur-md border border-white/20 px-3 py-3 text-center transition cursor-pointer"
+              >
+                <div className="text-2xl sm:text-3xl font-extrabold leading-none tabular-nums">
+                  {donorProfile ? matchingCount : othersCount}
                 </div>
-                <div className="text-[11px] uppercase tracking-wider text-white/80 font-semibold mt-1">
-                  {donorProfile ? "Matching You" : "Total"}
+                <div className="text-[11px] uppercase tracking-wider text-white/85 font-semibold mt-1.5">
+                  {donorProfile ? "Matching You" : "Others'"}
                 </div>
-              </div>
-              <div className="rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 px-3 py-2.5">
-                <div className="text-xl sm:text-2xl font-extrabold leading-none">{myCount}</div>
-                <div className="text-[11px] uppercase tracking-wider text-white/80 font-semibold mt-1">
+              </button>
+
+              <button
+                type="button"
+                onClick={() => currentUserId && setFilterTab("mine")}
+                className="rounded-2xl bg-white/15 hover:bg-white/20 backdrop-blur-md border border-white/20 px-3 py-3 text-center transition cursor-pointer"
+              >
+                <div className="text-2xl sm:text-3xl font-extrabold leading-none tabular-nums">
+                  {myCount}
+                </div>
+                <div className="text-[11px] uppercase tracking-wider text-white/85 font-semibold mt-1.5">
                   My Requests
                 </div>
-              </div>
+              </button>
             </div>
           </div>
         </section>
 
-        {/* Search & Filter Control Bar */}
-        <section className="glass-card rounded-3xl p-4 sm:p-5 space-y-4 border border-border/80 shadow-md">
-          {/* Tabs */}
-          <div className="flex flex-wrap items-center gap-2 border-b pb-3">
+        {/* Sleek Mobile-First Filter & Search Control Bar */}
+        <section className="glass-card rounded-3xl p-3.5 sm:p-5 space-y-3.5 border border-border/80 shadow-md">
+          {/* Swipeable Pill Tabs on Mobile */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1">
             <button
-              onClick={() => setFilterTab("all")}
-              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition ${
+              type="button"
+              onClick={() => {
+                triggerHaptic();
+                setFilterTab("all");
+              }}
+              className={`shrink-0 h-10 px-4 rounded-full text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                 filterTab === "all"
-                  ? "bg-primary text-primary-foreground shadow-glow"
-                  : "bg-muted/50 text-muted-foreground hover:bg-muted"
+                  ? "gradient-hero text-white shadow-md shadow-red-500/20"
+                  : "bg-muted/70 text-muted-foreground hover:bg-muted"
               }`}
             >
-              All ({requests.length})
+              <span>All</span>
+              <span
+                className={`text-[11px] px-1.5 py-0.5 rounded-full ${
+                  filterTab === "all" ? "bg-white/25 text-white" : "bg-background/80"
+                }`}
+              >
+                {requests.length}
+              </span>
             </button>
 
             {currentUserId && (
               <button
-                onClick={() => setFilterTab("mine")}
-                className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition ${
+                type="button"
+                onClick={() => {
+                  triggerHaptic();
+                  setFilterTab("mine");
+                }}
+                className={`shrink-0 h-10 px-4 rounded-full text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                   filterTab === "mine"
-                    ? "bg-primary text-primary-foreground shadow-glow"
-                    : "bg-muted/50 text-muted-foreground hover:bg-muted"
+                    ? "gradient-hero text-white shadow-md shadow-red-500/20"
+                    : "bg-muted/70 text-muted-foreground hover:bg-muted"
                 }`}
               >
-                My Requests ({myCount})
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>Mine</span>
+                <span
+                  className={`text-[11px] px-1.5 py-0.5 rounded-full ${
+                    filterTab === "mine" ? "bg-white/25 text-white" : "bg-background/80"
+                  }`}
+                >
+                  {myCount}
+                </span>
               </button>
             )}
 
             <button
-              onClick={() => setFilterTab("others")}
-              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition ${
+              type="button"
+              onClick={() => {
+                triggerHaptic();
+                setFilterTab("others");
+              }}
+              className={`shrink-0 h-10 px-4 rounded-full text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                 filterTab === "others"
-                  ? "bg-primary text-primary-foreground shadow-glow"
-                  : "bg-muted/50 text-muted-foreground hover:bg-muted"
+                  ? "gradient-hero text-white shadow-md shadow-red-500/20"
+                  : "bg-muted/70 text-muted-foreground hover:bg-muted"
               }`}
             >
-              Others&apos; Requests ({othersCount})
+              <Users className="w-3.5 h-3.5" />
+              <span>Others&apos;</span>
+              <span
+                className={`text-[11px] px-1.5 py-0.5 rounded-full ${
+                  filterTab === "others" ? "bg-white/25 text-white" : "bg-background/80"
+                }`}
+              >
+                {othersCount}
+              </span>
             </button>
 
             {donorProfile && (
               <button
-                onClick={() => setFilterTab("matching")}
-                className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 ${
+                type="button"
+                onClick={() => {
+                  triggerHaptic();
+                  setFilterTab("matching");
+                }}
+                className={`shrink-0 h-10 px-4 rounded-full text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                   filterTab === "matching"
-                    ? "bg-emerald-600 text-white shadow-glow"
-                    : "bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20"
+                    ? "bg-emerald-600 text-white shadow-md shadow-emerald-500/25"
+                    : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/20"
                 }`}
               >
                 <Heart className="w-3.5 h-3.5 fill-current" />
-                Matching You ({matchingCount})
+                <span>Matching You</span>
+                <span
+                  className={`text-[11px] px-1.5 py-0.5 rounded-full ${
+                    filterTab === "matching"
+                      ? "bg-white/25 text-white"
+                      : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  }`}
+                >
+                  {matchingCount}
+                </span>
               </button>
             )}
           </div>
 
-          {/* Search bar & Dropdowns */}
-          <div className="flex flex-col sm:flex-row gap-3 items-center">
-            <div className="flex-1 relative w-full">
-              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          {/* Search bar & Status Filter */}
+          <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center">
+            <div className="flex-1 relative">
+              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <Input
-                className="pl-9"
-                placeholder="Search by patient, blood group (e.g. O+), or reason"
+                className="pl-10 pr-9 h-11 rounded-2xl bg-background/80 border-border/80 text-sm"
+                placeholder="Search patient, blood group (O+), or hospital…"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-muted hover:bg-muted-foreground/20 flex items-center justify-center text-muted-foreground cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
-            <div className="flex items-center gap-2 w-full sm:w-auto">
-              <Filter className="w-4 h-4 text-muted-foreground shrink-0" />
+            <div className="flex items-center gap-2 sm:w-auto">
               <Select value={filterStatus} onValueChange={setFilterStatus}>
-                <SelectTrigger className="w-full sm:w-[150px]">
-                  <SelectValue placeholder="Status" />
+                <SelectTrigger className="w-full sm:w-[165px] h-11 rounded-2xl bg-background/80 border-border/80 text-sm font-medium">
+                  <div className="flex items-center gap-2">
+                    <Filter className="w-4 h-4 text-primary shrink-0" />
+                    <SelectValue placeholder="Status" />
+                  </div>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All Statuses</SelectItem>
@@ -539,46 +637,81 @@ export default function BloodRequests() {
         {/* Separated Requests Sections */}
         <section className="space-y-8">
           {loading ? (
-            <div className="grid place-items-center py-16 text-muted-foreground">
-              <Loader2 className="w-8 h-8 animate-spin text-primary" />
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {[0, 1, 2].map((idx) => (
+                <div
+                  key={idx}
+                  className="glass-card rounded-3xl p-5 space-y-4 animate-pulse border border-border/60"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-14 h-14 rounded-2xl bg-muted shrink-0" />
+                    <div className="space-y-2 flex-1">
+                      <div className="h-4 bg-muted rounded-full w-2/3" />
+                      <div className="h-3 bg-muted rounded-full w-1/2" />
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <div className="h-6 bg-muted rounded-full w-20" />
+                    <div className="h-6 bg-muted rounded-full w-16" />
+                  </div>
+                  <div className="h-12 bg-muted rounded-2xl w-full" />
+                </div>
+              ))}
             </div>
           ) : filteredRequests.length === 0 ? (
-            <div className="glass-card rounded-2xl p-12 text-center text-muted-foreground space-y-4">
-              <Droplet className="w-12 h-12 text-primary/30 mx-auto" />
-              <h3 className="text-xl font-semibold text-foreground">No blood requests found</h3>
-              <p className="text-sm max-w-sm mx-auto">
-                {filterTab === "matching"
-                  ? "No open blood requests currently match your blood group."
-                  : filterTab === "others"
-                    ? "No blood requests from other users right now."
-                    : "Need urgent blood for yourself or a family member? Create a request to match with live donors."}
-              </p>
-              <Button onClick={() => setOpenModal(true)} className="shadow-glow">
-                <Plus className="w-4 h-4 mr-2" /> Create Request Now
+            <div className="glass-card rounded-3xl p-10 sm:p-14 text-center text-muted-foreground space-y-4 border border-dashed border-border">
+              <div className="w-16 h-16 rounded-3xl bg-primary/10 text-primary flex items-center justify-center mx-auto">
+                <Droplet className="w-8 h-8" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-xl font-extrabold text-foreground">No blood requests found</h3>
+                <p className="text-sm max-w-sm mx-auto">
+                  {filterTab === "matching"
+                    ? "No open blood requests currently match your blood group."
+                    : filterTab === "others"
+                      ? "No blood requests from other users right now."
+                      : "Need urgent blood for yourself or a family member? Create a request to alert eligible donors instantly."}
+                </p>
+              </div>
+              <Button
+                onClick={() => {
+                  triggerHaptic();
+                  setOpenModal(true);
+                }}
+                className="gradient-hero text-white shadow-glow h-12 px-6 rounded-2xl font-bold"
+              >
+                <Plus className="w-5 h-5 mr-2" /> Create Request Now
               </Button>
             </div>
           ) : filterTab === "all" ? (
             <>
               {/* Own Requests Section */}
               <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-primary" />
-                    <h2 className="text-lg sm:text-xl font-extrabold text-foreground">
-                      My Blood Requests
-                    </h2>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                      <UserCheck className="w-4.5 h-4.5" />
+                    </div>
+                    <div>
+                      <h2 className="text-lg sm:text-xl font-extrabold text-foreground leading-tight">
+                        My Blood Requests
+                      </h2>
+                      <p className="text-xs text-muted-foreground">
+                        Manage status, run AI match & notify donors
+                      </p>
+                    </div>
                   </div>
-                  <span className="text-xs font-bold px-3 py-1 rounded-full bg-primary/10 text-primary">
+                  <span className="text-xs font-extrabold px-3 py-1.5 rounded-full bg-primary/10 text-primary shrink-0">
                     {myFilteredRequests.length}
                   </span>
                 </div>
 
                 {myFilteredRequests.length === 0 ? (
-                  <div className="glass-card rounded-2xl p-8 text-center text-sm text-muted-foreground">
-                    You haven&apos;t created any blood requests yet.
+                  <div className="glass-card rounded-3xl p-7 text-center text-sm text-muted-foreground border border-dashed border-border">
+                    You haven&apos;t created any active blood requests yet.
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
                     {myFilteredRequests.map((req) => (
                       <RequestCard key={req.id} request={req} donorProfile={donorProfile} isOwner />
                     ))}
@@ -587,25 +720,32 @@ export default function BloodRequests() {
               </div>
 
               {/* Others' Requests Section */}
-              <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-                    <h2 className="text-lg sm:text-xl font-extrabold text-foreground">
-                      Others&apos; Blood Requests
-                    </h2>
+              <div className="space-y-4 pt-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-600 flex items-center justify-center shrink-0">
+                      <Users className="w-4.5 h-4.5" />
+                    </div>
+                    <div>
+                      <h2 className="text-lg sm:text-xl font-extrabold text-foreground leading-tight">
+                        Others&apos; Blood Requests
+                      </h2>
+                      <p className="text-xs text-muted-foreground">
+                        View live OpenStreetMap directions & contact directly
+                      </p>
+                    </div>
                   </div>
-                  <span className="text-xs font-bold px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
+                  <span className="text-xs font-extrabold px-3 py-1.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 shrink-0">
                     {othersFilteredRequests.length}
                   </span>
                 </div>
 
                 {othersFilteredRequests.length === 0 ? (
-                  <div className="glass-card rounded-2xl p-8 text-center text-sm text-muted-foreground">
+                  <div className="glass-card rounded-3xl p-7 text-center text-sm text-muted-foreground border border-dashed border-border">
                     No active blood requests from other users right now.
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
                     {othersFilteredRequests.map((req) => (
                       <RequestCard
                         key={req.id}
@@ -619,7 +759,7 @@ export default function BloodRequests() {
               </div>
             </>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
               {filteredRequests.map((req) => (
                 <RequestCard
                   key={req.id}
@@ -633,26 +773,29 @@ export default function BloodRequests() {
         </section>
       </main>
 
-      {/* Create Request Modal */}
+      {/* Create Request Modal (Bottom-sheet style on mobile!) */}
       {openModal && (
         <div
-          className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-4 overflow-y-auto"
           onClick={() => setOpenModal(false)}
         >
           <div
-            className="w-full max-w-lg rounded-2xl bg-background p-5 sm:p-6 shadow-2xl space-y-5 my-8 max-h-[90vh] overflow-y-auto"
+            className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl bg-background p-5 sm:p-6 shadow-2xl space-y-5 sm:my-8 max-h-[92vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
+            {/* Mobile drag handle */}
+            <div className="w-12 h-1.5 rounded-full bg-muted mx-auto sm:hidden -mt-1" />
             <div className="flex items-center justify-between border-b pb-3">
-              <h2 className="text-xl font-bold flex items-center gap-2 text-primary">
-                <Droplet className="w-6 h-6 fill-primary" /> Create Emergency Blood Request
+              <h2 className="text-lg sm:text-xl font-extrabold flex items-center gap-2 text-primary">
+                <Droplet className="w-5 h-5 sm:w-6 sm:h-6 fill-primary" /> Create Blood Request
               </h2>
               <button
                 type="button"
                 onClick={() => setOpenModal(false)}
-                className="text-muted-foreground hover:text-foreground text-sm font-semibold p-1"
+                aria-label="Close modal"
+                className="w-8 h-8 rounded-full bg-muted hover:bg-muted-foreground/20 flex items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
@@ -877,22 +1020,30 @@ function RequestCard({
 }) {
   const isCompatibleDonor =
     donorProfile &&
+    !isOwner &&
     request.status === "open" &&
     isBloodCompatible(donorProfile.blood_group, request.blood_group);
 
+  const urgencyBar: Record<string, string> = {
+    critical: "from-red-600 via-rose-500 to-red-600",
+    high: "from-orange-500 via-amber-500 to-orange-500",
+    normal: "from-blue-500 via-sky-500 to-blue-500",
+    low: "from-slate-400 via-slate-300 to-slate-400",
+  };
+
   const urgencyColors: Record<string, string> = {
-    critical: "bg-red-600 text-white font-bold animate-pulse",
-    high: "bg-orange-500 text-white font-semibold",
-    normal: "bg-blue-500 text-white",
-    low: "bg-gray-400 text-white",
+    critical: "bg-red-600 text-white font-extrabold shadow-sm shadow-red-500/30",
+    high: "bg-orange-500/15 text-orange-700 dark:text-orange-300 border border-orange-500/30 font-bold",
+    normal: "bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30 font-bold",
+    low: "bg-muted text-muted-foreground font-semibold",
   };
 
   const statusColors: Record<string, string> = {
-    open: "border-emerald-500 text-emerald-600 bg-emerald-50",
-    matched: "border-blue-500 text-blue-600 bg-blue-50",
-    fulfilled: "border-purple-500 text-purple-600 bg-purple-50",
-    cancelled: "border-gray-400 text-gray-500 bg-gray-50",
-    expired: "border-red-400 text-red-500 bg-red-50",
+    open: "border-emerald-500/35 text-emerald-700 dark:text-emerald-300 bg-emerald-500/10",
+    matched: "border-blue-500/35 text-blue-700 dark:text-blue-300 bg-blue-500/10",
+    fulfilled: "border-purple-500/35 text-purple-700 dark:text-purple-300 bg-purple-500/10",
+    cancelled: "border-border text-muted-foreground bg-muted/60",
+    expired: "border-red-400/40 text-red-600 bg-red-500/10",
   };
 
   const donateMsg = `Hello,\n\nI saw your blood request on BloodMap AI for ${request.blood_group} blood (${request.units_needed} units).\nI am a compatible registered donor (${donorProfile?.blood_group}) and ready to donate!\n\nPlease contact me to coordinate.`;
@@ -910,82 +1061,126 @@ function RequestCard({
   const hasCoords = Number.isFinite(request.latitude) && Number.isFinite(request.longitude);
 
   return (
-    <div className="glass-card rounded-2xl p-5 hover:shadow-glow transition-all flex flex-col justify-between space-y-4 relative border border-white/20">
-      {/* Donor compatibility badge */}
-      {isCompatibleDonor && (
-        <div className="bg-emerald-600 text-white text-[11px] font-bold px-3 py-1 rounded-full flex items-center gap-1.5 w-fit shadow-sm">
-          <CheckCircle2 className="w-3.5 h-3.5" /> Compatible Donor Match - You Can Donate!
-        </div>
-      )}
+    <div className="group glass-card rounded-3xl overflow-hidden border border-border/70 hover:border-primary/35 shadow-sm hover:shadow-xl hover:shadow-primary/10 transition-all duration-200 flex flex-col justify-between bg-background/90">
+      {/* Colored top urgency bar */}
+      <div
+        className={`h-1.5 w-full bg-gradient-to-r ${urgencyBar[request.urgency] || urgencyBar.normal}`}
+      />
 
-      <div>
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <div className="font-bold text-lg">{request.patient_name || "Emergency Patient"}</div>
-            <div className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5 flex-wrap">
-              <Clock className="w-3 h-3 shrink-0" />
-              Created {createdLabel}
-              {isOwner && <span className="ml-1 text-primary font-semibold">(Your Request)</span>}
+      <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between space-y-4">
+        <div className="space-y-3.5">
+          {/* Compatible Donor or Owner ribbon */}
+          {isCompatibleDonor ? (
+            <div className="inline-flex items-center gap-1.5 bg-gradient-to-r from-emerald-600 to-teal-500 text-white text-[11px] font-extrabold px-3 py-1 rounded-full shadow-sm">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              Compatible Match · You Can Donate!
+            </div>
+          ) : isOwner ? (
+            <div className="inline-flex items-center gap-1.5 bg-primary/10 text-primary border border-primary/20 text-[11px] font-extrabold px-3 py-1 rounded-full">
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              Your Request
+            </div>
+          ) : null}
+
+          {/* Patient header + prominent Blood Group badge */}
+          <div className="flex items-start gap-3.5">
+            <div className="w-14 h-14 rounded-2xl gradient-hero text-white flex flex-col items-center justify-center shadow-lg shadow-red-500/25 shrink-0 group-hover:scale-105 transition-transform">
+              <span className="text-lg font-extrabold leading-none tracking-tight">
+                {request.blood_group}
+              </span>
+              <span className="text-[9px] uppercase font-bold text-white/85 tracking-wider mt-0.5">
+                {request.units_needed} {request.units_needed === 1 ? "unit" : "units"}
+              </span>
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <h3 className="font-extrabold text-base sm:text-lg text-foreground leading-snug break-words">
+                {request.patient_name || "Emergency Patient"}
+              </h3>
+              <div className="text-xs text-muted-foreground flex items-center gap-1 mt-1">
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>Posted {createdLabel}</span>
+              </div>
             </div>
           </div>
 
-          <span className="px-3 py-1 rounded-full bg-primary text-primary-foreground font-bold text-base shadow-glow shrink-0">
-            {request.blood_group}
-          </span>
-        </div>
-
-        <div className="mt-4 flex flex-wrap gap-2">
-          <span
-            className={`px-2.5 py-0.5 rounded-full text-xs uppercase tracking-wide ${urgencyColors[request.urgency] || urgencyColors.normal}`}
-          >
-            {request.urgency} urgency
-          </span>
-          <span
-            className={`px-2.5 py-0.5 rounded-full text-xs uppercase tracking-wide border ${statusColors[request.status] || statusColors.open}`}
-          >
-            {request.status}
-          </span>
-          <span className="px-2.5 py-0.5 rounded-full text-xs bg-muted text-muted-foreground font-medium">
-            {request.units_needed} {request.units_needed === 1 ? "unit" : "units"}
-          </span>
-        </div>
-
-        {request.reason && (
-          <p className="mt-3 text-sm text-muted-foreground line-clamp-2">{request.reason}</p>
-        )}
-      </div>
-
-      <div className="pt-3 border-t flex flex-col gap-2">
-        <div className="text-xs text-muted-foreground flex items-center justify-between gap-2 flex-wrap">
-          <span className="flex items-center gap-1">
-            <MapPin className="w-3.5 h-3.5 text-primary" />
-            {hasCoords
-              ? `${request.latitude.toFixed(2)}, ${request.longitude.toFixed(2)}`
-              : "Location pending"}
-          </span>
-          {neededByLabel && (
-            <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400 font-medium">
-              <Clock className="w-3.5 h-3.5 shrink-0" />
-              By {neededByLabel}
+          {/* Badges row */}
+          <div className="flex flex-wrap gap-1.5">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] uppercase tracking-wide ${urgencyColors[request.urgency] || urgencyColors.normal}`}
+            >
+              {request.urgency === "critical" && (
+                <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
+              )}
+              {request.urgency}
             </span>
+            <span
+              className={`px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wide border ${statusColors[request.status] || statusColors.open}`}
+            >
+              {request.status}
+            </span>
+          </div>
+
+          {request.reason && (
+            <p className="text-xs sm:text-sm text-muted-foreground line-clamp-2 leading-relaxed">
+              {request.reason}
+            </p>
           )}
+
+          {/* Soft info strip: Location & Deadline */}
+          <div className="rounded-2xl bg-muted/50 border border-border/50 px-3 py-2.5 space-y-1.5 text-xs">
+            <div className="flex items-center gap-2 text-muted-foreground">
+              <MapPin className="w-3.5 h-3.5 text-primary shrink-0" />
+              <span className="truncate font-medium">
+                {hasCoords
+                  ? `${request.latitude.toFixed(3)}, ${request.longitude.toFixed(3)}`
+                  : "Location pending"}
+              </span>
+            </div>
+            {neededByLabel && (
+              <div className="flex items-center gap-2 text-amber-700 dark:text-amber-400 font-semibold">
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Needed by {neededByLabel}</span>
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row gap-2 pt-1">
-          <Button asChild variant="outline" size="sm" className="flex-1">
+        {/* BIG Attractive Touch-Friendly Action Buttons */}
+        <div className="flex flex-col gap-2.5 pt-2">
+          <Button
+            asChild
+            className={`w-full h-12 rounded-2xl text-sm sm:text-base font-extrabold tracking-tight transition-all active:scale-[0.98] cursor-pointer ${
+              isOwner
+                ? "gradient-hero text-white shadow-lg shadow-red-500/25 hover:opacity-95"
+                : "bg-primary/10 hover:bg-primary/15 text-primary border border-primary/25 shadow-sm"
+            }`}
+          >
             <Link to={`/requests/${request.id}`}>
-              {isOwner ? "View Details & Matches" : "View Map & Contact"}
+              {isOwner ? (
+                <>
+                  <Sparkles className="w-4 h-4 mr-2" />
+                  View Details &amp; Matches
+                  <ArrowRight className="w-4 h-4 ml-1.5" />
+                </>
+              ) : (
+                <>
+                  <Navigation className="w-4 h-4 mr-2" />
+                  View Map &amp; Contact
+                  <ArrowRight className="w-4 h-4 ml-1.5" />
+                </>
+              )}
             </Link>
           </Button>
 
           {isCompatibleDonor && donorProfile && offerUrl !== "#" && (
             <Button
               asChild
-              size="sm"
-              className="bg-emerald-600 hover:bg-emerald-700 text-white shadow-glow"
+              className="w-full h-12 rounded-2xl text-sm sm:text-base font-extrabold tracking-tight bg-[#25D366] hover:bg-[#1fb858] text-white shadow-lg shadow-emerald-500/25 active:scale-[0.98] transition-all"
             >
               <a href={offerUrl} target="_blank" rel="noreferrer">
-                <MessageCircle className="w-4 h-4 mr-1" /> Offer Donation
+                <MessageCircle className="w-5 h-5 mr-2 fill-white/20" />
+                Offer Donation on WhatsApp
               </a>
             </Button>
           )}
